@@ -10,6 +10,8 @@ import asyncio
 from typing import Any
 from unittest import mock
 
+import pytest
+
 from terok.cli.commands.clearance import dispatch, register
 from tests.testfs import MOCK_BASE
 from tests.unit.tui.tui_test_helpers import (
@@ -64,10 +66,12 @@ class TestNotifyBridge:
             actions=[("allow", "Allow")],
             replaces_id=0,
             timeout_ms=0,
+            state="pending",
         )
         screen._on_notify(n)
         msg = screen.post_message.call_args[0][0]
         assert msg.actions == [("allow", "Allow")]
+        assert msg.state == "pending"
 
     def test_on_notify_replaces_id(self) -> None:
         """_on_notify forwards replaces_id for verdict updates."""
@@ -249,6 +253,7 @@ class TestOnNotificationPosted:
             replaces_id=0,
             container_id="fa0905d97a1c",
             container_name="my-task",
+            state="pending",
         )
         screen.on_notification_posted(msg)
         assert 42 in screen._pending
@@ -266,6 +271,7 @@ class TestOnNotificationPosted:
             replaces_id=0,
             container_id="fa0905d97a1c",
             container_name="my-task",
+            state="pending",
         )
 
     def test_the_verdict_keys_reach_the_footer(self) -> None:
@@ -312,7 +318,7 @@ class TestOnNotificationPosted:
         """A notification with ``replaces_id`` matching a pending entry resolves it."""
         mod = _import_clearance()
         screen, log, pending_list = self._screen_with_mocked_queries(mod)
-        screen._pending[42] = mod._PendingRequest(nid=42, summary="s", body="b")
+        screen._pending[42] = mod._PendingRequest(mock.Mock(), "pending", frozenset({"allow"}))
         screen._remove_pending_item = mock.Mock()
         msg = mod.NotificationPosted(
             nid=42,
@@ -322,11 +328,87 @@ class TestOnNotificationPosted:
             replaces_id=42,
             container_id="fa0905d97a1c",
             container_name="my-task",
+            state="allowed",
         )
         screen.on_notification_posted(msg)
         assert 42 not in screen._pending
         screen._remove_pending_item.assert_called_once_with(42)
         log.write.assert_called_once()
+
+    def test_pending_replacement_updates_existing_row(self) -> None:
+        """Coalescing another block is not a verdict, and does not remove its actions."""
+        mod = _import_clearance()
+        screen, _log, pending_list = self._screen_with_mocked_queries(mod)
+        label = mock.Mock()
+        screen._pending[42] = mod._PendingRequest(label, "pending", frozenset({"allow"}))
+        message = self._blocked(mod)
+        message.replaces_id = 42
+        screen.on_notification_posted(message)
+        assert screen._pending[42].state == "pending"
+        label.update.assert_called_once()
+        pending_list.append.assert_not_called()
+
+    def test_unknown_retains_attention_row_without_actions(self) -> None:
+        """Unknown is attention-worthy, not a denial or a retry invitation."""
+        mod = _import_clearance()
+        screen, log, pending_list = self._screen_with_mocked_queries(mod)
+        label = mock.Mock()
+        screen._pending[42] = mod._PendingRequest(label, "applying", frozenset())
+        screen._notifier = mock.Mock()
+        pending_list.highlighted_child = mock.Mock(clearance_nid=42)
+        message = mod.NotificationPosted(
+            nid=42,
+            summary="Unknown",
+            body="Check shield state",
+            actions=[],
+            replaces_id=42,
+            state="unknown",
+        )
+        screen.on_notification_posted(message)
+        screen.action_allow_selected()
+        screen.action_deny_selected()
+        assert screen._pending[42].state == "unknown"
+        assert "Unknown (1)" in pending_list.border_title
+        screen._notifier.invoke_action.assert_not_called()
+        assert log.write.call_args.args[0].style == mod._STYLE_ERROR
+
+    def test_terminal_style_comes_from_state_not_summary(self) -> None:
+        """A label containing Allowed cannot turn a denied verdict green."""
+        mod = _import_clearance()
+        screen, log, _ = self._screen_with_mocked_queries(mod)
+        message = mod.NotificationPosted(
+            nid=42,
+            summary="Allowed appears in this name",
+            body="",
+            actions=[],
+            replaces_id=42,
+            state="denied",
+        )
+        screen.on_notification_posted(message)
+        assert log.write.call_args.args[0].style == mod._STYLE_DENIED
+
+    def test_action_is_claimed_before_callback_runs(self) -> None:
+        """Repeated keypresses cannot enqueue a second verdict in the message gap."""
+        mod = _import_clearance()
+        screen, _log, pending_list = self._screen_with_mocked_queries(mod)
+        screen._pending[42] = mod._PendingRequest(mock.Mock(), "pending", frozenset({"allow"}))
+        screen._notifier = mock.Mock()
+        pending_list.highlighted_child = mock.Mock(clearance_nid=42)
+        screen.action_allow_selected()
+        screen.action_allow_selected()
+        screen._notifier.invoke_action.assert_called_once_with(42, "allow")
+        assert screen._pending[42].state == "applying"
+
+    def test_close_retires_visible_row(self) -> None:
+        """Lifecycle cleanup removes the UI row, not just the backend action callback."""
+        mod = _import_clearance()
+        screen, _log, pending_list = self._screen_with_mocked_queries(mod)
+        screen._pending[42] = mod._PendingRequest(mock.Mock(), "unknown", frozenset())
+        screen._remove_pending_item = mock.Mock()
+        screen.on_notification_closed(mod.NotificationClosed(42))
+        assert not screen._pending
+        screen._remove_pending_item.assert_called_once_with(42)
+        assert pending_list.border_title == "Pending (0)"
 
     def test_informational_message_only_logs(self) -> None:
         """No actions + no replaces_id → informational line in the log only."""
@@ -338,6 +420,49 @@ class TestOnNotificationPosted:
         screen.on_notification_posted(msg)
         pending_list.append.assert_not_called()
         log.write.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_real_widgets_keep_unknown_until_explicit_retirement() -> None:
+    """Exercise replacements on real Textual widgets, without any live hub connection."""
+    from textual.widgets import ListView
+
+    from terok.lib.api.clearance import Notification
+    from terok.tui.clearance_screen import ClearanceApp
+
+    subscriber = mock.Mock(start=mock.AsyncMock(), stop=mock.AsyncMock())
+    with mock.patch("terok.lib.api.clearance.MultiSocketSubscriber", return_value=subscriber):
+        app = ClearanceApp()
+        async with app.run_test() as pilot:
+            screen = app.screen
+            screen._on_notify(
+                Notification(1, "Blocked", "First", [("allow", "Allow")], 0, 0, state="pending")
+            )
+            await pilot.pause()
+            pending_list = screen.query_one("#pending-list", ListView)
+            assert len(pending_list) == 1
+            first_item = pending_list.children[0]
+
+            screen._on_notify(
+                Notification(1, "Blocked", "Again", [("allow", "Allow")], 1, 0, state="pending")
+            )
+            await pilot.pause()
+            assert len(pending_list) == 1
+            assert pending_list.children[0] is first_item
+
+            screen._on_notify(Notification(1, "Unknown", "Check state", [], 1, 0, state="unknown"))
+            await pilot.pause()
+            assert len(pending_list) == 1
+            assert screen._pending[1].state == "unknown"
+            with mock.patch.object(screen._notifier, "invoke_action") as invoke:
+                screen.action_allow_selected()
+                screen.action_deny_selected()
+                invoke.assert_not_called()
+
+            await screen._notifier.close(1)
+            await pilot.pause()
+            assert len(pending_list) == 0
+            assert not screen._pending
 
 
 class TestClearanceAppFooter:

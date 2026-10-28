@@ -54,14 +54,16 @@ def _request(**overrides: str) -> _PendingRequest:
         "task_id": "task1",
     }
     fields.update(overrides)
-    return _PendingRequest(nid=1, summary="s", body="b", **fields)
+    return _PendingRequest(
+        label=MagicMock(), state="pending", actions=frozenset({"allow", "deny"}), **fields
+    )
 
 
 def _screen_stub(request: _PendingRequest | None, subscriber: object) -> ClearanceScreen:
     """A screen with one highlighted request and a stub subscriber."""
     screen = ClearanceScreen.__new__(ClearanceScreen)
     screen._subscriber = subscriber
-    screen._pending = {request.nid: request} if request else {}
+    screen._pending = {1: request} if request else {}
     screen._highlighted_request = MethodType(lambda _self: request, screen)  # type: ignore[assignment]
     screen.run_worker = MagicMock()  # type: ignore[method-assign]
     return screen
@@ -164,7 +166,8 @@ async def test_a_request_without_a_task_skips_the_audit_probe(
 
 
 @pytest.mark.asyncio
-async def test_m_mutes_the_highlighted_requests_task_on_the_mounted_screen() -> None:
+@pytest.mark.parametrize("unknown", [False, True], ids=["pending", "unknown"])
+async def test_m_mutes_the_highlighted_requests_task_on_the_mounted_screen(unknown: bool) -> None:
     """End to end on the real screen: requests arrive, one is highlighted, ``m`` mutes its task.
 
     Nothing here stands in for the highlight lookup: two requests from two
@@ -202,6 +205,7 @@ async def test_m_mutes_the_highlighted_requests_task_on_the_mounted_screen() -> 
             container_name=_CONTAINER_NAME,
             project="proj",
             task_id="task1",
+            state="pending",
         )
 
     with (
@@ -217,6 +221,14 @@ async def test_m_mutes_the_highlighted_requests_task_on_the_mounted_screen() -> 
             screen.post_message(_blocked(7, other_id))
             screen.post_message(_blocked(8, _SHORT_ID))
             await pilot.pause()
+            if unknown:
+                # Outcome updates need not repeat identity: mute still addresses
+                # the original task, even when its verdict is unconfirmed.
+                for state in ("applying", "unknown"):
+                    screen.post_message(
+                        NotificationPosted(8, state.title(), "", [], 8, state=state)
+                    )
+                    await pilot.pause()
             screen.query_one("#pending-list").index = 1  # the operator moves to the second
             await pilot.pause()
             await pilot.press("m")
