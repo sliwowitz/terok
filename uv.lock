@@ -2841,10 +2841,10 @@ requires-dist = [
     { name = "requests", specifier = "~=2.34" },
     { name = "rich", specifier = "~=15.0" },
     { name = "ruamel-yaml", specifier = "==0.19.1" },
-    { name = "terok-clearance", specifier = ">=0.8.3,<0.9.0" },
+    { name = "terok-clearance", git = "https://github.com/sliwowitz/terok-clearance?rev=feat%2Fapproval-inbox" },
     { name = "terok-executor", specifier = ">=0.5.1,<0.6.0" },
     { name = "terok-sandbox", specifier = ">=0.7.1,<0.8.0" },
-    { name = "terok-shield", specifier = ">=0.10.0,<0.11.0" },
+    { name = "terok-shield", git = "https://github.com/sliwowitz/terok-shield?rev=fix%2Fverdict-safety" },
     { name = "terok-util", specifier = ">=0.5.0,<0.6.0" },
     { name = "textual", extras = ["syntax"], specifier = "~=8.2.8" },
     { name = "textual-serve", specifier = "~=1.1" },
@@ -2886,18 +2886,14 @@ test = [
 
 [[package]]
 name = "terok-clearance"
-version = "0.8.3"
-source = { registry = "https://pypi.org/simple" }
+version = "0.8.4.dev278+g5dbc37d43"
+source = { git = "https://github.com/sliwowitz/terok-clearance?rev=feat%2Fapproval-inbox#5dbc37d437231fa51fd5f1e3a65c58d0a305bf81" }
 dependencies = [
     { name = "asyncvarlink" },
     { name = "dbus-fast" },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "terok-util" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/61/6b53dc4150c6e5f35be27d90117e4193c61bd8a4a759b23d6cdf7d9b431f/terok_clearance-0.8.3.tar.gz", hash = "sha256:2731b93887b2184dc264e391ca6e7419e763865a58fb51e1d59233a296e34a8f", size = 261610, upload-time = "2026-11-17T14:02:42.649Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/11/9648779f17c7d8583ded0a42d9d63a0035f74914243a5a4d69955054ea17/terok_clearance-0.8.3-py3-none-any.whl", hash = "sha256:b4edcb6650c926aba3f2b0a9badaaea284ff05d7ba442e1b79c64112baf13108", size = 88689, upload-time = "2026-11-17T14:02:41.292Z" },
 ]
 
 [[package]]
@@ -2946,16 +2942,12 @@ wheels = [
 
 [[package]]
 name = "terok-shield"
-version = "0.10.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.10.1.dev432+g81096461d"
+source = { git = "https://github.com/sliwowitz/terok-shield?rev=fix%2Fverdict-safety#81096461d45296d2053d018486a8d4fa6fb4a1cd" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "terok-util" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c4/c9/c7f82def19d580c2c73ff07bfa82c59768ad92a8ea563c8e2584579ee9f6/terok_shield-0.10.0.tar.gz", hash = "sha256:0bc81cbc9a728c93f305af48f60d2e49333cf7a6b3b0ff80c5f5814366d93a64", size = 622692, upload-time = "2026-11-17T03:07:05.528Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/70/01/505cc5450ef6d75813aa3666b1ce97df8e1ed756b371446f6e9c8e630e52/terok_shield-0.10.0-py3-none-any.whl", hash = "sha256:3657c4fb8cf2edc5fdccdcb32ba81a032c9822986332371c8a20546c229d3ca9", size = 234673, upload-time = "2026-11-17T03:07:04.095Z" },
 ]
 
 [[package]]
