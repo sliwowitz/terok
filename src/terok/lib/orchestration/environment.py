@@ -676,7 +676,11 @@ def _confirm_leaked_credentials(mounts_dir: Path, roster: AgentRoster | None = N
 
     from terok.lib.integrations.executor import scan_leaked_credentials
 
-    from ..core.config import is_claude_oauth_exposed, is_codex_oauth_exposed
+    from ..core.config import (
+        is_antigravity_login_exposed,
+        is_claude_oauth_exposed,
+        is_codex_oauth_exposed,
+    )
     from ..util.ansi import bold, red, supports_color, yellow
 
     leaked = scan_leaked_credentials(mounts_dir, roster=roster)
@@ -707,6 +711,10 @@ def _confirm_leaked_credentials(mounts_dir: Path, roster: AgentRoster | None = N
     if is_codex_oauth_exposed():
         _exposed_banner("Codex", "auth.json")
         leaked = [(p, path) for p, path in leaked if p != "codex"]
+
+    if is_antigravity_login_exposed():
+        _exposed_banner("Antigravity (Google)", "antigravity-oauth-token-unified")
+        leaked = [(p, path) for p, path in leaked if p != "antigravity"]
 
     if leaked:
         providers = ", ".join(sorted({p for p, _ in leaked}))
