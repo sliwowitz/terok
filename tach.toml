@@ -47,6 +47,7 @@ layer = "presentation"
 depends_on = [
     "terok.lib.api",
     "terok.lib.api.agents",
+    "terok.lib.api.circuit",
     "terok.lib.api.clearance",
     "terok.lib.api.gate",
     "terok.lib.api.project",
@@ -208,6 +209,11 @@ depends_on = [
 ]
 
 [[modules]]
+path = "terok.lib.api.circuit"
+layer = "domain"
+depends_on = ["terok.lib.orchestration.circuits"]
+
+[[modules]]
 path = "terok.lib.api.shield"
 layer = "domain"
 depends_on = [
@@ -336,6 +342,7 @@ layer = "domain"
 depends_on = [
     "terok.lib.domain.auth",
     "terok.lib.orchestration.agent_config",
+    "terok.lib.orchestration.circuits",
     "terok.lib.orchestration.image",
     "terok.lib.domain.project_state",
     "terok.lib.domain.storage",
@@ -442,10 +449,22 @@ depends_on = [
 # Task container runners (CLI, headless, toad, restart)
 # Task container runners — package: container / shield / config / cli /
 # toad / headless / restart submodules behind a re-export __init__.
+# Project circuits — network, firewall and service containers via podman
+[[modules]]
+path = "terok.lib.orchestration.circuits"
+layer = "orchestration"
+depends_on = [
+    "terok.lib.core.circuit",
+    "terok.lib.core.config",
+    "terok.lib.core.projects",
+]
+
 [[modules]]
 path = "terok.lib.orchestration.task_runners"
 layer = "orchestration"
 depends_on = [
+    "terok.lib.core.circuit",
+    "terok.lib.orchestration.circuits",
     "terok.lib.integrations.executor",
     "terok.lib.integrations.sandbox",
     "terok.lib.orchestration.agent_config",
@@ -576,7 +595,7 @@ depends_on = []
 [[modules]]
 path = "terok.lib.core.config"
 layer = "core"
-depends_on = ["terok.lib.core.paths", "terok.lib.core.yaml_schema", "terok.lib.util.yaml"]
+depends_on = ["terok.lib.core.circuit", "terok.lib.core.paths", "terok.lib.core.yaml_schema", "terok.lib.util.yaml"]
 
 # The global instructions file and what each instructions layer inherits
 [[modules]]
@@ -594,7 +613,13 @@ depends_on = ["terok.lib.core.yaml_schema"]
 [[modules]]
 path = "terok.lib.core.project_model"
 layer = "core"
-depends_on = []
+depends_on = ["terok.lib.core.circuit"]
+
+# Project circuits — recipe value, remembered state, nftables ruleset
+[[modules]]
+path = "terok.lib.core.circuit"
+layer = "core"
+depends_on = ["terok.lib.core.paths"]
 
 # Egress allowlist sets — built-in and the operator's own (shield t40 content a project opts into)
 [[modules]]
@@ -610,7 +635,7 @@ depends_on = [
 [[modules]]
 path = "terok.lib.core.yaml_schema"
 layer = "core"
-depends_on = ["terok.lib.core.project_model"]
+depends_on = ["terok.lib.core.circuit", "terok.lib.core.project_model"]
 
 # Project discovery and loading
 [[modules]]
@@ -1051,6 +1076,7 @@ expose = [
     "get_shield_down_on_task_run",
     "get_shield_on_task_restart",
     "get_public_host",
+    "circuits_supported",
     "make_sandbox_config",
     "declare_setup_invocation",
     "SETUP_INVOCATION",

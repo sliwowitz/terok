@@ -114,6 +114,12 @@ class TestRendering:
         assert "\n# items[]\n" in reference
         assert "\n## host\n" in reference
 
+    def test_named_mappings_show_what_each_holds(self) -> None:
+        class _Named(BaseModel):
+            entries: dict[str, _Item] = Field(default_factory=dict)
+
+        assert render_config_reference(_Named).startswith("# entries.<name>\n")
+
 
 class TestSchemaReferences:
     @pytest.mark.parametrize(

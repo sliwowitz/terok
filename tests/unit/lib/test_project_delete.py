@@ -8,10 +8,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 from terok.lib.api import delete_project
+from terok.lib.core.circuit import CircuitError
 from terok.lib.core.config import build_dir as cfg_build_dir
 from terok.lib.core.paths import core_state_dir as cfg_state_dir
 from terok.lib.core.projects import load_project
@@ -132,6 +134,21 @@ def test_delete_project_returns_deleted_paths() -> None:
         assert result["archive"] is not None
         assert Path(result["archive"]).is_file()
         assert any(project_name in path for path in result["deleted"])
+
+
+@pytest.mark.parametrize(
+    ("outcome", "field", "line"),
+    [
+        (True, "deleted", "Circuit"),
+        (CircuitError("a task is running"), "skipped", "Circuit: a task is running"),
+    ],
+)
+def test_delete_project_removes_its_circuit(outcome: object, field: str, line: str) -> None:
+    """The circuit goes with the project, and one that could not is reported."""
+    project_name = "del-circuit"
+    remove = patch("terok.lib.domain.project.circuit_remove", side_effect=[outcome])
+    with project_env(project_yaml(project_name), project_name=project_name), remove:
+        assert line in delete_project(project_name)[field]
 
 
 def test_delete_project_uses_task_task_id_not_id(monkeypatch: pytest.MonkeyPatch) -> None:

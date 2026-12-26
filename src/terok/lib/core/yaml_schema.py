@@ -31,6 +31,7 @@ caught here.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -44,6 +45,7 @@ from pydantic import (
     model_validator,
 )
 
+from terok.lib.core.circuit import Circuit, Rule, Service, validate_service_name
 from terok.lib.core.project_model import validate_branch_name
 from terok.lib.integrations.clearance import RawClearanceSection
 from terok.lib.integrations.executor import ExecutorConfigView, RawImageSection
@@ -447,6 +449,103 @@ class RawShieldProjectSection(BaseModel):
     )
 
 
+_CIRCUIT_VOLUME = re.compile(r"[a-z0-9][a-z0-9_-]{0,30}:/[^:]*")
+"""A named volume and the absolute path it is mounted at."""
+
+
+class RawCircuitService(BaseModel):
+    """One service container under ``circuit.services``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(description="Container image, e.g. ``docker.io/library/postgres:17``")
+    command: list[str] = Field(
+        default_factory=list, description="Command and arguments; empty runs the image's own"
+    )
+    env: dict[str, str] = Field(
+        default_factory=dict,
+        description="Environment variables, kept in plain text: use test credentials only",
+    )
+    volumes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "``name:/path`` volumes that keep data across restarts.  The circuit owns "
+            "them and ``terok circuit reset`` empties them; host folders are refused"
+        ),
+    )
+
+    @field_validator("image")
+    @classmethod
+    def _image_is_no_option(cls, value: str) -> str:
+        """Refuse a value podman would read as an option."""
+        if not value.strip() or value.startswith("-") or value != value.strip():
+            raise ValueError(f"invalid image {value!r}")
+        return value
+
+    @field_validator("volumes")
+    @classmethod
+    def _volumes_are_named(cls, value: list[str]) -> list[str]:
+        """Accept named volumes only."""
+        for entry in value:
+            if not _CIRCUIT_VOLUME.fullmatch(entry):
+                raise ValueError(f"invalid volume {entry!r}: write it as 'data:/path'")
+        return value
+
+
+class RawCircuitSection(BaseModel):
+    """The ``circuit:`` section of project.yml: a network of services the tasks join."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    services: dict[str, RawCircuitService] = Field(
+        default_factory=dict,
+        description="Service containers by name, started in this order",
+    )
+    inside: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Permitted connections between members, as ``web -> db:5432``.  ``tasks`` "
+            "names every task.  Everything else on the circuit is refused"
+        ),
+    )
+    leaving: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Permitted connections from a service to the outside, as "
+            "``web -> 192.0.2.7:443`` (an IPv4 address or range).  A task's way out is "
+            "its shield's: use ``shield.allow``"
+        ),
+    )
+    subnet: str | None = Field(
+        default=None,
+        description="Private IPv4 /24 for the circuit; unset lets terok pick a free one",
+    )
+
+    @model_validator(mode="after")
+    def _is_consistent(self) -> RawCircuitSection:
+        """Fail the project's load on a rule that names nobody."""
+        self.to_circuit()
+        return self
+
+    def to_circuit(self) -> Circuit:
+        """The recipe as the value the runtime works with."""
+        return Circuit(
+            services=tuple(
+                Service(
+                    name=validate_service_name(name),
+                    image=raw.image,
+                    command=tuple(raw.command),
+                    env=dict(raw.env),
+                    volumes=tuple((v, p) for v, _, p in (e.partition(":") for e in raw.volumes)),
+                )
+                for name, raw in self.services.items()
+            ),
+            inside=tuple(Rule.parse(rule) for rule in self.inside),
+            leaving=tuple(Rule.parse(rule) for rule in self.leaving),
+            subnet=self.subnet,
+        )
+
+
 class RawServicesProjectSection(BaseModel):
     """The ``services:`` section of project.yml.
 
@@ -572,6 +671,7 @@ class RawProjectYaml(BaseModel):
     run: RawProjectRunSection = Field(default_factory=RawProjectRunSection)
     shield: RawShieldProjectSection = Field(default_factory=RawShieldProjectSection)
     services: RawServicesProjectSection = Field(default_factory=RawServicesProjectSection)
+    circuit: RawCircuitSection = Field(default_factory=RawCircuitSection)
     image: RawProjectImageSection = Field(default_factory=RawProjectImageSection)
     credentials: RawCredentialsSection = Field(default_factory=RawCredentialsSection)
     default_agent: str | None = Field(default=None, description=_DEFAULT_AGENT_DESCRIPTION)
@@ -601,6 +701,7 @@ class RawProjectYaml(BaseModel):
             "run",
             "shield",
             "services",
+            "circuit",
             "image",
             "credentials",
             "agent",

@@ -561,7 +561,7 @@ def test_make_sandbox_config_project_overlay_pins_services_mode(
 
     monkeypatch.setenv("TEROK_CONFIG_FILE", str(write_config(tmp_path, "")))
     project = SimpleNamespace(
-        services_mode="tcp", clearance="prompt", aslr_control=False, hosts_file="none"
+        services_mode="tcp", clearance="prompt", aslr_control=False, hosts_file="none", circuit=None
     )
     assert cfg.make_sandbox_config(project).services_mode == "tcp"  # type: ignore[arg-type]
     assert cfg.make_sandbox_config().services_mode == "socket"
@@ -577,7 +577,7 @@ def test_make_sandbox_config_carries_the_clearance_mode(
         "TEROK_CONFIG_FILE", str(write_config(tmp_path, "services:\n  clearance: mute\n"))
     )
     project = SimpleNamespace(
-        services_mode="socket", clearance="off", aslr_control=False, hosts_file="none"
+        services_mode="socket", clearance="off", aslr_control=False, hosts_file="none", circuit=None
     )
     assert cfg.make_sandbox_config(project).clearance == "off"  # type: ignore[arg-type]
     assert cfg.make_sandbox_config().clearance == "mute"
@@ -599,7 +599,11 @@ def test_make_sandbox_config_carries_the_clearance_prompt_lifetime(
         "TEROK_CONFIG_FILE", str(write_config(tmp_path, "clearance:\n  verdict_ttl: 2h\n"))
     )
     project = SimpleNamespace(
-        services_mode="socket", clearance="prompt", aslr_control=False, hosts_file="none"
+        services_mode="socket",
+        clearance="prompt",
+        aslr_control=False,
+        hosts_file="none",
+        circuit=None,
     )
     assert cfg.make_sandbox_config(project).clearance_verdict_ttl == "2h"  # type: ignore[arg-type]
     assert cfg.make_sandbox_config().clearance_verdict_ttl == "2h"

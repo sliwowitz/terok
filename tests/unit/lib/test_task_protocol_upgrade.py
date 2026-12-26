@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from terok.lib.core.circuit import CircuitError
 from terok.lib.integrations.sandbox import (
     RuntimeInspectionError,
     WaylandMode,
@@ -32,6 +33,7 @@ def upgrade_task(tmp_path: Path, mock_runtime: MagicMock) -> Iterator[SimpleName
         hook_post_start=None,
         is_sealed=False,
         wayland=WaylandMode.NONE,
+        circuit=None,
     )
     mock_runtime.container.return_value.mounts = [
         (str(project.tasks_root / "1" / WORKSPACE_DANGEROUS_DIRNAME), str(WORKSPACE_ROOT))
@@ -588,3 +590,27 @@ def test_fallback_does_not_replace_after_post_start_error(upgrade_task):
         restart.task_restart(task.project.name, "1", recreate_if_needed=True)
     task.sandbox.rm.assert_not_called()
     task.cli.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["cli", "toad"])
+@pytest.mark.parametrize("recreate", [False, True])
+def test_restart_beside_a_stopped_circuit_disturbs_nothing(
+    upgrade_task: SimpleNamespace, mode: str, recreate: bool
+) -> None:
+    """The refusal comes first: the running container is neither stopped nor removed."""
+    task = upgrade_task
+    task.project.circuit = object()
+    task.meta["mode"] = mode
+    task.container.state = "running"
+    down = CircuitError("the project's circuit is down")
+
+    with (
+        patch.object(container, "require_circuit", side_effect=down),
+        pytest.raises(SystemExit, match="circuit"),
+    ):
+        restart.task_restart(task.project.name, "1", fresh=recreate)
+
+    task.container.stop.assert_not_called()
+    task.sandbox.rm.assert_not_called()
+    task.cli.assert_not_called()
+    task.toad.assert_not_called()

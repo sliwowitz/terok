@@ -157,6 +157,7 @@ terok task run myproj --mode headless --prompt "Fix the bug" --agent codex
 - [Shared Directories](shared-dirs.md) — Volume mounts and vault
 - [Security Modes](git-gate-and-security-modes.md) — Online vs gatekeeping modes
 - [Shield](shield-security.md) — Egress firewall (terok-shield)
+- [Project Circuits](circuits.md) — A project's own network of services, joined by its tasks
 - [Agent Compatibility Matrix](agent-compat-matrix.md) — Per-agent feature support
 - [Login Design](login-design.md) — Login session architecture
 - [Docker](docker.md) — Running terok inside Docker (experimental)

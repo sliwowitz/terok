@@ -25,6 +25,7 @@ path = [
   "src/terok/resources/scripts/blablador",
   "**/*.svg",
   "**/*.d2",
+  "patches/**/*.patch",
 ]
 SPDX-FileCopyrightText = "2025 Jiri Vyskocil"
 SPDX-License-Identifier = "Apache-2.0"

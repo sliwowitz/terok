@@ -81,7 +81,7 @@ class TestPodmanStart:
 
         with patch("terok.lib.orchestration.task_runners.container._sandbox") as sandbox:
             sandbox.return_value.start.side_effect = lambda _name, *, hooks: hooks.warning("heed")
-            assert _podman_start(Mock(), "test-ctr") == ["heed"]
+            assert _podman_start(Mock(circuit=None), "test-ctr") == ["heed"]
 
     def test_raises_on_missing_podman(self, mock_runtime) -> None:
         """FileNotFoundError becomes SystemExit with install hint."""
@@ -89,7 +89,7 @@ class TestPodmanStart:
 
         mock_runtime.container.return_value.start.side_effect = FileNotFoundError
         with pytest.raises(SystemExit, match="podman not found"):
-            _podman_start(Mock(), "test-ctr")
+            _podman_start(Mock(circuit=None), "test-ctr")
 
     def test_raises_on_start_failure(self, mock_runtime) -> None:
         """Runtime failure surfaces as a user-facing SystemExit."""
@@ -97,7 +97,7 @@ class TestPodmanStart:
 
         mock_runtime.container.return_value.start.side_effect = RuntimeError("container not found")
         with pytest.raises(SystemExit, match="container not found"):
-            _podman_start(Mock(), "test-ctr")
+            _podman_start(Mock(circuit=None), "test-ctr")
 
     def test_raises_on_start_failure_empty_stderr(self, mock_runtime) -> None:
         """Any RuntimeError from the runtime is translated to SystemExit."""
@@ -105,7 +105,7 @@ class TestPodmanStart:
 
         mock_runtime.container.return_value.start.side_effect = RuntimeError("rc=125")
         with pytest.raises(SystemExit):
-            _podman_start(Mock(), "test-ctr")
+            _podman_start(Mock(circuit=None), "test-ctr")
 
     def test_ensures_runtime_dir_before_start(self, mock_runtime) -> None:
         """The /run/terok bind source is rebuilt (mode 0700) before start.
@@ -127,8 +127,21 @@ class TestPodmanStart:
             assert (run_dir.stat().st_mode & 0o777) == 0o700
 
         mock_runtime.container.return_value.start.side_effect = _check_dir_ready
-        _podman_start(Mock(), cname)
+        _podman_start(Mock(circuit=None), cname)
         mock_runtime.container.return_value.start.assert_called_once()
+
+    def test_refuses_while_the_circuit_is_down(self, mock_runtime) -> None:
+        """The container stays as it is; without the rules it would start beside them."""
+        from terok.lib.core.circuit import CircuitError
+        from terok.lib.orchestration.task_runners import container
+
+        down = CircuitError("the project's circuit is down")
+        with (
+            patch.object(container, "require_circuit", side_effect=down),
+            pytest.raises(SystemExit, match="circuit is down"),
+        ):
+            container._podman_start(Mock(), "test-ctr")
+        mock_runtime.container.return_value.start.assert_not_called()
 
 
 # ── _apply_shield_policy ─────────────────────────────────
@@ -591,6 +604,7 @@ def _tier_project(**overrides: object) -> SimpleNamespace:
             "known_family": None,
             "shield_allow": (),
             "shield_override": (),
+            "circuit": None,
             **overrides,
         }
     )
@@ -843,6 +857,7 @@ class TestRefreshShieldTiers:
         p.known_family = None
         p.shield_allow = ()
         p.shield_override = ()
+        p.circuit = None
         return p
 
     def test_refresh_threads_current_projection_and_authored_tiers(self, tmp_path: Path) -> None:
@@ -1036,6 +1051,7 @@ class TestRunContainer:
         p.known_family = None
         p.shield_allow = ()
         p.shield_override = ()
+        p.circuit = None
         return p
 
     def test_builds_runspec_and_delegates(self) -> None:
@@ -1873,6 +1889,7 @@ class TestLaunchPreparedIdentity:
         p.known_family = None
         p.shield_allow = ()
         p.shield_override = ()
+        p.circuit = None
         return p
 
     def test_identity_kwargs_passed_through(self) -> None:

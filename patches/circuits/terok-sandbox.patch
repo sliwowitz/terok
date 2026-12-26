@@ -1,0 +1,118 @@
+diff --git a/src/terok_sandbox/config.py b/src/terok_sandbox/config.py
+index 7604fca..1075465 100644
+--- a/src/terok_sandbox/config.py
++++ b/src/terok_sandbox/config.py
+@@ -435,6 +435,16 @@ class SandboxConfig:
+     without a duration of its own.
+     """
+ 
++    circuit_network: str = ""
++    """Podman network a launched container joins; empty gives it a network of its own.
++
++    A circuit is a filtered bridge network the orchestrator runs.  The
++    container keeps its shield, and reaches the host through its sockets only.
++    """
++
++    circuit_gateway: str = ""
++    """IPv4 address of the circuit's bridge, where its name server answers."""
++
+     shield_disabled: bool = False
+     """DANGEROUS: when True, the egress firewall is completely disabled.
+ 
+diff --git a/src/terok_sandbox/integrations/shield.py b/src/terok_sandbox/integrations/shield.py
+index 66cfa86..2ab0e4d 100644
+--- a/src/terok_sandbox/integrations/shield.py
++++ b/src/terok_sandbox/integrations/shield.py
+@@ -238,6 +238,9 @@ class ShieldManager:
+                 if p is not None
+             )
+         )
++        if resolved.circuit_network:
++            # Nothing on a circuit leads to the host's loopback.
++            loopback = ()
+         config = ShieldConfig(
+             state_dir=self.state_dir,
+             mode=ShieldMode.HOOK,
+@@ -248,6 +251,8 @@ class ShieldManager:
+             runtime=self._runtime,
+             dnsmasq_path=resolved.shield_dnsmasq_path,
+             bypass_duration=resolved.shield_bypass_duration,
++            circuit_network=resolved.circuit_network,
++            circuit_gateway=resolved.circuit_gateway,
+         )
+         return Shield(config)
+ 
+diff --git a/src/terok_sandbox/sandbox.py b/src/terok_sandbox/sandbox.py
+index a833480..cae6136 100644
+--- a/src/terok_sandbox/sandbox.py
++++ b/src/terok_sandbox/sandbox.py
+@@ -817,6 +817,12 @@ class Sandbox:
+                 runtime=spec.runtime,
+             )
+ 
++        if self._cfg.circuit_network and (
++            self._cfg.shield_disabled or self._cfg.services_mode != "socket"
++        ):
++            raise SystemExit(
++                "a container joins a circuit only with the shield on and services.mode 'socket'"
++            )
+         if self._cfg.shield_disabled:
+             print("\n!! SHIELD DISABLED — egress firewall off (shield_disabled is set) !!\n")
+             cmd += unshielded_network_args(self._cfg.gate_port)
+diff --git a/tests/unit/test_sandbox_facade.py b/tests/unit/test_sandbox_facade.py
+index d309642..d08f6bf 100644
+--- a/tests/unit/test_sandbox_facade.py
++++ b/tests/unit/test_sandbox_facade.py
+@@ -959,6 +959,23 @@ class TestSandbox:
+         mock_unshielded.assert_called_once()
+         mock_shield.assert_not_called()
+ 
++    @pytest.mark.parametrize(
++        "unfit", [{"shield_disabled": True}, {"services_mode": "tcp"}], ids=["no-shield", "tcp"]
++    )
++    def test_a_circuit_needs_the_shield_and_sockets(self, unfit: dict[str, object]) -> None:
++        """Without both, the container would start beside the circuit; it must not start."""
++        from terok_sandbox.config import SandboxConfig
++
++        settings = {
++            "services_mode": "socket",
++            "circuit_network": "n",
++            "circuit_gateway": "10.0.0.1",
++        }
++        cfg = SandboxConfig(**{**settings, **unfit})
++        with patch("subprocess.run") as run, pytest.raises(SystemExit, match="circuit"):
++            Sandbox(config=cfg).run(_make_spec())
++        run.assert_not_called()
++
+     @pytest.mark.parametrize("shield_disabled", [False, True])
+     def test_hosts_file_reaches_podman(
+         self, shield_disabled: bool, monkeypatch: pytest.MonkeyPatch
+diff --git a/tests/unit/test_shield.py b/tests/unit/test_shield.py
+index 0c44f0b..21505ea 100644
+--- a/tests/unit/test_shield.py
++++ b/tests/unit/test_shield.py
+@@ -83,6 +83,24 @@ def make_mock_shield(
+ # ── ShieldManager.shield (the lazy Shield builder) ───────────────────────
+ 
+ 
++def test_circuit_reaches_the_shield_without_loopback_ports() -> None:
++    """On a circuit the shield gets the network, and no host port it could not reach."""
++    cfg = SandboxConfig(
++        services_mode="socket",
++        circuit_network="terok-circuit-demo",
++        circuit_gateway="10.203.7.1",
++    )
++    with (
++        patch("terok_shield.run.SubprocessRunner", autospec=True),
++        patch("terok_sandbox.paths.namespace_config_root", return_value=MOCK_CONFIG_ROOT),
++    ):
++        config = ShieldManager(MOCK_TASK_DIR, cfg=cfg).shield.config
++
++    assert config.circuit_network == cfg.circuit_network
++    assert config.circuit_gateway == cfg.circuit_gateway
++    assert config.loopback_ports == ()
++
++
+ @pytest.mark.parametrize(
+     ("cfg_kwargs", "expected_profiles", "expected_port", "audit_enabled"),
+     [

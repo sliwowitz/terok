@@ -42,6 +42,7 @@ from .container import (
     StartFailed,
     _assert_running,
     _podman_start,
+    _preflight_circuit,
     _preflight_launch_image,
     _print_login_instructions,
     _protocol_remedy,
@@ -157,7 +158,9 @@ def _make_running(
 
     # Either rung is refused here, before anything is disturbed: a resume
     # must be able to keep its desktop grant and republish only where the
-    # cleartext policy allows, a replacement needs its image.
+    # cleartext policy allows, a replacement needs its image, and both need
+    # the project's circuit.
+    _preflight_circuit(project, publishes=reason is not None and mode == "toad")
     if reason is None:
         if mode == "toad":
             _require_retained_publication_allowed(task_id, meta)

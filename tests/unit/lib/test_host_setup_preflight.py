@@ -50,13 +50,13 @@ def test_start_preserves_typed_setup_failure() -> None:
         pytest.raises(SetupRequiredError) as raised,
     ):
         sandbox.return_value.start.side_effect = fault
-        container._podman_start(Mock(), "task")
+        container._podman_start(Mock(circuit=None), "task")
     assert raised.value is fault
 
 
 def test_setup_failure_during_start_never_recreates(tmp_path, mock_runtime) -> None:
     """A late setup fault passes through the restart ladder without deleting the task."""
-    project = SimpleNamespace(name="project", tasks_root=tmp_path)
+    project = SimpleNamespace(name="project", tasks_root=tmp_path, circuit=None)
     fault = SetupRequiredError("Setup changed after preflight")
     with (
         patch.object(restart, "load_project", return_value=project),

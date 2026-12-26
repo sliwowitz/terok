@@ -83,6 +83,7 @@ from ..core.projects import (
     load_project,
 )
 from ..orchestration.agent_config import resolve_agent_config, resolve_project_instructions
+from ..orchestration.circuits import circuit_remove
 from ..orchestration.image import build_images, generate_dockerfiles, image_exists
 from ..orchestration.task_runners import HeadlessRunRequest, task_run_headless
 from ..orchestration.tasks import (
@@ -617,6 +618,13 @@ def delete_project(project_name: str) -> DeleteProjectResult:
             task_delete(pid, task.task_id)
         except Exception as exc:
             _logger.warning("Failed to delete task %s: %s", task.task_id, exc)
+
+    # The circuit goes after the tasks: it will not close under one.
+    try:
+        if circuit_remove(pid):
+            deleted.append("Circuit")
+    except Exception as exc:
+        skipped.append(f"Circuit: {exc}")
 
     # 2. Remove tasks root (may be user-configured path)
     _rmtree_managed(project.tasks_root, "Tasks root", deleted, skipped)

@@ -48,6 +48,7 @@ from terok.lib.integrations.sandbox import (
 )
 
 from ...core import runtime as _rt
+from ...core.circuit import circuit_grants
 from ...core.config import make_sandbox_config
 from ...core.egress_sets import BUILT_IN_ORIGIN, USER_ORIGIN, resolve_egress_sets
 from ...core.images import project_cli_image
@@ -55,6 +56,12 @@ from ...core.projects import load_project
 from ...util.ansi import blue as _blue, supports_color as _supports_color, yellow as _yellow
 from ...util.logging_utils import timed_phase
 from ...util.net import git_remote_host
+from ..circuits import (
+    CircuitError,
+    refuse_published_port,
+    require_circuit,
+    task_circuit_args,
+)
 from ..tasks import dossier_path, task_exists, tasks_meta_dir
 
 if TYPE_CHECKING:
@@ -85,6 +92,7 @@ def _compose_shield_tiers(project: ProjectConfig) -> tuple[tuple[str, ...], tupl
     port to that port.  So only what the operator wrote is filed here; the
     built-in sets go to t30
     ([`_shipped_allow`][terok.lib.orchestration.task_runners.container._shipped_allow]).
+    A project's circuit adds the addresses of its services.
     t10 = the project's break-glass ``shield.override`` entries, one line per
     host, each carrying its expiry for shield to enforce (``_override_lines``).
     """
@@ -93,6 +101,7 @@ def _compose_shield_tiers(project: ProjectConfig) -> tuple[tuple[str, ...], tupl
         allow.append(host)
     allow.extend(resolve_egress_sets(project.shield_sets, project.known_family, origin=USER_ORIGIN))
     allow.extend(project.shield_allow)
+    allow.extend(circuit_grants(project))
     return tuple(dict.fromkeys(allow)), _override_lines(project.shield_override)
 
 
@@ -157,6 +166,22 @@ class StartFailed(SystemExit):
     """The runtime refused to start a retained container."""
 
 
+def _preflight_circuit(project: ProjectConfig, *, publishes: bool = False) -> None:
+    """Refuse a start the project's circuit would refuse, before anything is disturbed.
+
+    *publishes* says that the container is about to be created with a
+    published port, which no task on a circuit can have.
+    """
+    if project.circuit is None:
+        return
+    try:
+        if publishes:
+            refuse_published_port()
+        require_circuit(project)
+    except CircuitError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
 def _podman_start(project: ProjectConfig, cname: str) -> list[str]:
     """Start an existing container, raising SystemExit on failure.
 
@@ -171,6 +196,7 @@ def _podman_start(project: ProjectConfig, cname: str) -> list[str]:
     once the caller's own output has scrolled them away.
     """
     warnings: list[str] = []
+    _preflight_circuit(project)
     try:
         _sandbox(project).start(cname, hooks=LifecycleHooks(warning=warnings.append))
     except FileNotFoundError:
@@ -438,6 +464,10 @@ def _run_container(
     annotations = {"dossier.meta_path": str(task_dossier_path)}
     runtime_name = _rt.resolve_runtime_name(project)
     merged_args = list(extra_args or ()) + _project_runtime_flags(project, cname=cname)
+    try:
+        merged_args += task_circuit_args(project, merged_args)
+    except CircuitError as exc:
+        raise SystemExit(str(exc)) from exc
     if runtime_name == "krun":
         # ``--cpus`` is only a cgroup CFS quota — crun-krun does not
         # read it to size the microVM and defaults to host CPU

@@ -22,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from terok.lib.integrations.sandbox import WaylandMode
 
+from .circuit import Circuit
+
 
 class ShieldOverride(BaseModel):
     """A resolved break-glass override — shield's t10 tier (above the deny).
@@ -204,6 +206,8 @@ class ProjectConfig(BaseModel):
     """Extra hosts allowed at egress — shield's t40 project-allow tier."""
     shield_override: tuple[ShieldOverride, ...] = ()
     """Break-glass overrides above the security-deny — shield's t10 tier."""
+    circuit: Circuit | None = None
+    """The project's own network of services, from ``circuit:``; ``None`` when it has none."""
     # Lifecycle hooks (host-side commands)
     hook_pre_start: str | None = None
     hook_post_start: str | None = None

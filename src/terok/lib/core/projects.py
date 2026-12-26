@@ -365,6 +365,7 @@ def _build_project_config(
         shield_on_task_restart=shield_restart,
         shield_sets=None if raw.shield.sets is None else tuple(raw.shield.sets),
         shield_allow=tuple(raw.shield.allow),
+        circuit=raw.circuit.to_circuit() if raw.circuit.services else None,
         shield_override=tuple(
             ShieldOverride(host=o.host, reason=o.reason, expires=o.expires)
             for o in raw.shield.override

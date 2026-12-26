@@ -46,8 +46,8 @@ def _mappings(model: type[BaseModel], path: str = "") -> Iterator[tuple[str, typ
     yield path, model
     for name, field in model.model_fields.items():
         match _nested_model(field.annotation):
-            case (nested, is_list):
-                yield from _mappings(nested, f"{path}{name}{'[]' if is_list else ''}.")
+            case (nested, suffix):
+                yield from _mappings(nested, f"{path}{name}{suffix}.")
 
 
 def _render_mapping(mapping: tuple[str, type[BaseModel]]) -> str:
@@ -72,17 +72,20 @@ def _render_option(name: str, field: FieldInfo) -> str:
     )
 
 
-def _nested_model(annotation: Any) -> tuple[type[BaseModel], bool] | None:
-    """Return the model a field holds and whether it holds a list of them, or ``None``."""
+def _nested_model(annotation: Any) -> tuple[type[BaseModel], str] | None:
+    """Return the model a field holds and how its path marks a collection of them, or ``None``."""
     match get_origin(annotation), get_args(annotation):
         case origin, args if origin in (Union, UnionType):
             present = [arg for arg in args if arg is not NoneType]
             return _nested_model(present[0]) if len(present) == 1 else None
         case origin, (item,) if origin is list:
             nested = _nested_model(item)
-            return (nested[0], True) if nested else None
+            return (nested[0], "[]") if nested else None
+        case origin, (_, value) if origin is dict:
+            nested = _nested_model(value)
+            return (nested[0], ".<name>") if nested else None
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return annotation, False
+        return annotation, ""
     return None
 
 
