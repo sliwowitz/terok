@@ -160,7 +160,7 @@ def _make_running(
     # must be able to keep its desktop grant and republish only where the
     # cleartext policy allows, a replacement needs its image, and both need
     # the project's circuit.
-    _preflight_circuit(project, publishes=reason is not None and mode == "toad")
+    _preflight_circuit(project)
     if reason is None:
         if mode == "toad":
             _require_retained_publication_allowed(task_id, meta)

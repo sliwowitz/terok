@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Jiri Vyskocil
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for circuit recipes, their remembered state and the generated ruleset."""
+"""Tests for circuit recipes, their addresses and their remembered state."""
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
@@ -17,7 +19,6 @@ from terok.lib.core.circuit import (
     Rule,
     Service,
     pick_subnet,
-    ruleset,
     state_path,
     validate_service_name,
     validate_subnet,
@@ -75,7 +76,8 @@ class TestRecipe:
             (["web -> cache:6379"], [], "'cache' is not on the circuit"),
             (["mallory -> web:80"], [], "'mallory' is not on the circuit"),
             ([], [f"db -> {TEST_IP}:443"], "no service named 'db'"),
-            ([], ["web -> example.com:443"], "not a host name"),
+            ([], ["web -> example.com:443"], "not a range or a host name"),
+            ([], ["web -> 203.0.113.0/24:443"], "not a range or a host name"),
             ([], [f"tasks -> {TEST_IP}:443"], "use shield.allow"),
         ],
     )
@@ -181,21 +183,18 @@ class TestState:
         with pytest.raises(CircuitError, match="cannot read the circuit state"):
             CircuitState.load("demo")
 
+    def test_inbound_names_who_may_connect(self, circuit: Circuit, state: CircuitState) -> None:
+        """Each member's list holds the addresses of the rules that end at it."""
+        web = state.addresses["web"]
+        assert state.inbound(circuit, "db") == (f"{web}:5432",)
+        assert state.inbound(circuit, "web") == ("10.203.7.128/25:8000",)
+        assert state.inbound(circuit, TASKS) == ()
+        opened = state.open(circuit, Rule.parse("web -> tasks:3000"))
+        assert opened.inbound(circuit, TASKS) == (f"{web}:3000",)
+        assert replace(opened, frozen=True).inbound(circuit, TASKS) == ()
 
-class TestRuleset:
-    """The text handed to nft; tests/integration/test_circuit_rules.py runs it."""
-
-    def test_names_fit_the_kernel(self, circuit: Circuit) -> None:
+    def test_names_fit_the_kernel(self) -> None:
         """A long project name still yields an interface name of at most 15 characters."""
-        state = CircuitState("p" * 80, SUBNET).with_services(["db", "web"])
+        state = CircuitState("p" * 80, SUBNET)
         assert len(state.bridge) <= 15
         assert state.bridge != CircuitState("p" * 81, SUBNET).bridge
-        assert state.table in ruleset(circuit, state)
-
-    def test_frozen_accepts_nothing_of_the_circuit(
-        self, circuit: Circuit, state: CircuitState
-    ) -> None:
-        """No member's address appears in a frozen ruleset."""
-        text = ruleset(circuit, CircuitState("demo", SUBNET, state.addresses, frozen=True))
-        assert "saddr" not in text
-        assert "counter drop" in text

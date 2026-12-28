@@ -16,10 +16,7 @@ Everything you do not list is refused.  A task's own way out stays with its
 
 - Rootless Podman 5.6 or newer.  Ubuntu 24.04 ships 4.9, so circuits do not
   run there.  Projects without a circuit are not affected.
-- `nft` on the host, and a kernel with `CONFIG_NFT_BRIDGE_META`, which
-  distribution kernels have.  Without it `terok circuit up` stops with an
-  error before it starts any service.
-- `services.mode: socket` and the shield turned on.
+- `services.mode: socket`, and the shield set up and turned on.
 
 ## The recipe
 
@@ -46,9 +43,8 @@ circuit:
 - **Services** start in the order you write them.  Terok waits until a service
   answers on every port that an `inside` rule names before it starts the next.
 - **`tasks`** in a rule means every task of the project.  Tasks cannot connect
-  to each other unless a rule says so, and a task's shield refuses incoming
-  connections in any case.
-- **Rules** cover TCP.  `leaving` takes an IPv4 address or range, not a host
+  to each other unless a rule says so.
+- **Rules** cover TCP.  `leaving` takes one IPv4 address, not a range or a host
   name.  Services have no name server; they find each other by name through
   their hosts file.
 - **Volumes** are named volumes that belong to the circuit.  Host folders are
@@ -81,13 +77,40 @@ add a circuit or a new service to a project, recreate its older tasks with
 ```bash
 terok circuit open myproj "tasks -> db:5432"
 terok circuit cut myproj "web -> db:5432"
-terok circuit freeze myproj   # stop all traffic, keep everything running
+terok circuit freeze myproj   # refuse every connection between members
 terok circuit thaw myproj
 ```
 
-A cut and a freeze also stop connections that are already open.  Live changes
-last until `down`; edit the recipe to keep them.  `open` and `cut` change
-`inside` rules only.
+A cut and a freeze also end connections that are already open.  Live changes
+last until `down`; edit the recipe to keep them.  All of them are about
+connections inside.  A freeze leaves the ways out, and the web pages of tasks,
+as they are; `terok panic` cuts those.
+
+### Web tasks
+
+A web-mode task joins like any other.  Every task has its own address, so all
+of them can use the same port inside, and a rule such as `web -> tasks:3000`
+lets a service call them there.  Your browser is not on the circuit.  It
+reaches a web task through the port on the host that terok picks, as always.
+
+### Without terok
+
+Each service is an ordinary container that carries its own rules, so Podman
+alone can stop and start it:
+
+```bash
+podman stop terok-circuit-myproj.web
+podman start terok-circuit-myproj.web   # comes back with its rules
+```
+
+`terok circuit commands myproj` prints the `podman` commands that make the
+circuit from nothing: the network, the volumes, the services.  Keep them in a
+script, or turn them into systemd units.  They need the shield's hooks and the
+files `terok circuit up` wrote, but not terok.  They contain the `env` values.
+
+A container you put on the network yourself, without those shield options, has
+no rules of its own.  Members can connect to it.  It can connect to a member
+only where a rule lets tasks do so, because it gets a task's address.
 
 ### Starting over
 
@@ -97,7 +120,6 @@ the same services, so a reset affects every one of them.
 
 ## Limits
 
-- A task on a circuit cannot publish a port, so web-mode tasks do not start.
 - The `krun` runtime is not supported.
 - IPv4 and TCP only.
 
@@ -105,16 +127,18 @@ the same services, so a reset affects every one of them.
 
 Terok creates one Podman bridge network per circuit.  Services get fixed
 addresses in the lower half of the subnet, tasks get theirs from the upper
-half.  The rules name that upper half once, so a new task needs no change.
+half.  A rule about tasks names that upper half once, so a new task needs no
+change anywhere.
 
-The firewall has two parts, because Linux asks in two places.  Traffic between
-two members never leaves the bridge and is judged there.  Traffic that leaves
-is routed and judged on its way out.  Terok replaces both parts in a single
-step, so there is no moment without rules.
+There is no firewall for the circuit as a whole.  Every member has a
+[shield](shield-security.md) in its own network namespace, and the receiving
+one decides who may connect.  The shield's OCI hook loads those rules before
+the container's first process runs, at every start.  If it cannot, the
+container does not start.  Nothing else has to run: when the last member
+stops, Podman takes its network namespace down, and the next start brings back
+everything.
 
-With rootless Podman these rules live in Podman's own network namespace, not
-in the host's firewall.  Podman removes that namespace when its last container
-stops, and the rules with it.  An idle container, the circuit's *keeper*,
-keeps it in place.  Terok starts services only after it has seen the rules in
-the kernel.  It runs them with `--rm`, so that a stopped service cannot be
-started again behind its back.
+A live change replaces the list of one member, in the kernel and in the file
+the hook loads next time.  Incoming packets are checked against the list one
+by one, also those of an open connection, which is why a cut takes effect at
+once.

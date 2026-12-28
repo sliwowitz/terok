@@ -1,5 +1,34 @@
+diff --git a/src/terok_shield/__init__.py b/src/terok_shield/__init__.py
+index 916f5a6..8faadd0 100644
+--- a/src/terok_shield/__init__.py
++++ b/src/terok_shield/__init__.py
+@@ -450,6 +450,24 @@ class Shield:
+         self.audit.log_event(container, "reload", detail=f"posture={posture.value}")
+         return posture
+ 
++    def set_inbound(self, container: str, entries: Sequence[str]) -> ShieldState:
++        """Replace who may connect to a container on a circuit, live and for its next starts.
++
++        *entries* are spelled as in
++        [`circuit_inbound`][terok_shield.ShieldConfig.circuit_inbound] and
++        replace the whole list.  Taking an entry away also ends the
++        connections made under it.  Returns the posture the container holds;
++        ``OFFLINE`` says the list waits for the next start.
++
++        Raises:
++            RuntimeError: When the container is not on a circuit, or its
++                running ruleset cannot be rebuilt; the old list then stands.
++            ValueError: When an entry is malformed, with nothing changed.
++        """
++        posture = self._mode.set_inbound(container, entries)
++        self.audit.log_event(container, "inbound", detail=" ".join(entries) or "none")
++        return posture
++
+     def allow(self, container: str, target: str) -> AllowResult:
+         """Allow a domain or IP for *container*: live when it runs, from its next start when not.
+ 
 diff --git a/src/terok_shield/config.py b/src/terok_shield/config.py
-index 102a84d..31ec6d3 100644
+index 102a84d..03e7281 100644
 --- a/src/terok_shield/config.py
 +++ b/src/terok_shield/config.py
 @@ -11,6 +11,8 @@ a mode backend must satisfy.
@@ -11,12 +40,14 @@ index 102a84d..31ec6d3 100644
  from collections.abc import Callable, Sequence
  from dataclasses import dataclass
  from pathlib import Path
-@@ -33,6 +35,13 @@ ANNOTATION_UPSTREAM_DNS_KEY = "terok.shield.upstream_dns"
+@@ -33,6 +35,15 @@ ANNOTATION_UPSTREAM_DNS_KEY = "terok.shield.upstream_dns"
  ANNOTATION_DNS_TIER_KEY = "terok.shield.dns_tier"
  
  
 +CIRCUIT_MODE = "circuit"
 +"""The network mode a bundle records for a container on a circuit."""
++
++_HOST_PREFIX = 32
 +
 +_NETWORK_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 +"""What podman accepts as a network name; rules out the ``:`` that starts network options."""
@@ -25,21 +56,29 @@ index 102a84d..31ec6d3 100644
  # ── DNS tier ────────────────────────────────────────────
  
  
-@@ -286,6 +295,34 @@ class ShieldConfig:
+@@ -286,6 +297,45 @@ class ShieldConfig:
      Set it for a dnsmasq built outside the distro package, for example one
      built with nftset support in the operator's home.
      """
 +    circuit_network: str = ""
-+    """Podman network the container joins; empty gives it a network of its own.
++    """Podman bridge network the container joins; empty gives it a network of its own.
 +
-+    A circuit is a bridge network the caller creates, keeps running and
-+    filters.  The shield works as ever, inside the container.  It leaves alone
-+    what members may say to each other: the caller allows their addresses.
++    On a circuit, containers reach each other directly.  Each one's shield lets
++    it try any other member, and refuses who ``circuit_inbound`` does not name:
++    the receiving end decides.  The way out of the circuit is judged as ever.
 +    """
 +    circuit_gateway: str = ""
-+    """IPv4 address of the circuit's bridge, where its name server answers.
++    """The circuit's bridge as ``10.203.7.1/24``: its name server's address, and the subnet.
 +
-+    Required with ``circuit_network``.  It is the container's upstream DNS.
++    Required with ``circuit_network``.
++    """
++    circuit_dns: bool = True
++    """Whether a container on a circuit may look up names."""
++    circuit_inbound: tuple[str, ...] = ()
++    """Who may connect to which TCP port of the container, as ``SOURCE:PORT``.
++
++    *SOURCE* is an IPv4 address or range, or ``host`` for a port published
++    with ``podman run -p``: everybody but the circuit's other members.
 +    """
 +
 +    def __post_init__(self) -> None:
@@ -47,10 +86,13 @@ index 102a84d..31ec6d3 100644
 +        if bool(self.circuit_network) != bool(self.circuit_gateway):
 +            raise ValueError("circuit_network and circuit_gateway belong together")
 +        if not self.circuit_network:
++            if self.circuit_inbound or not self.circuit_dns:
++                raise ValueError("circuit_inbound and circuit_dns need a circuit_network")
 +            return
 +        if not _NETWORK_NAME.fullmatch(self.circuit_network):
 +            raise ValueError(f"invalid circuit network name {self.circuit_network!r}")
-+        ipaddress.IPv4Address(self.circuit_gateway)
++        if ipaddress.IPv4Interface(self.circuit_gateway).network.prefixlen == _HOST_PREFIX:
++            raise ValueError("circuit_gateway needs its subnet, as in 10.203.7.1/24")
 +        if self.loopback_ports:
 +            raise ValueError(
 +                "a container on a circuit cannot reach the host's loopback; use socket mode"
@@ -60,8 +102,19 @@ index 102a84d..31ec6d3 100644
  
  
  # ── ShieldModeBackend protocol ──────────────────────────
+@@ -405,6 +455,10 @@ class ShieldModeBackend(Protocol):
+         """Switch a container to the DOWN posture."""
+         ...
+ 
++    def set_inbound(self, container: str, entries: Sequence[str]) -> ShieldState:
++        """Replace who may connect to a container on a circuit; return the posture it holds."""
++        ...
++
+     def shield_quarantine(self, container: str) -> None:
+         """Total network blackout — drop all traffic."""
+         ...
 diff --git a/src/terok_shield/hooks/mode.py b/src/terok_shield/hooks/mode.py
-index 65731b5..f56d4c8 100644
+index 65731b5..2b78463 100644
 --- a/src/terok_shield/hooks/mode.py
 +++ b/src/terok_shield/hooks/mode.py
 @@ -44,6 +44,7 @@ from ..config import (
@@ -72,16 +125,27 @@ index 65731b5..f56d4c8 100644
      WILDCARDS_NEED_LIVE_TIER,
      DnsTier,
      OverrideRevocation,
-@@ -294,9 +295,14 @@ class HookMode:
+@@ -293,10 +294,24 @@ class HookMode:
+ 
          # Detect DNS tier, upstream DNS, and gateway addresses
          dnsmasq_bin = dnsmasq.locate(self._config.dnsmasq_path, self._runner)
-         tier = self._detect_dns_tier(container, sd, dnsmasq_bin)
+-        tier = self._detect_dns_tier(container, sd, dnsmasq_bin)
 -        mode = info.network_mode or "pasta"
 -        upstream_dns = _upstream_dns_for_mode(mode)
 -        gw_v4, gw_v6 = self._gateways = _gateways_for_mode(mode)
++        tier = (
++            self._detect_dns_tier(container, sd, dnsmasq_bin)
++            if self._config.circuit_dns
++            else DnsTier.GETENT
++        )
 +        if self._config.circuit_network:
 +            mode = CIRCUIT_MODE
-+            upstream_dns = self._config.circuit_gateway
++            # Without a name server, lookups end at the container's own loopback.
++            upstream_dns = (
++                self._config.circuit_gateway.partition("/")[0]
++                if self._config.circuit_dns
++                else DNSMASQ_BIND_DEFAULT
++            )
 +            gw_v4, gw_v6 = self._gateways = "", ""
 +        else:
 +            mode = info.network_mode or "pasta"
@@ -90,111 +154,476 @@ index 65731b5..f56d4c8 100644
  
          # Persist the launch-detected facts first: they are what ``refresh``
          # reuses instead of re-detecting, and ``_write_ruleset`` reads the
-@@ -1079,7 +1085,9 @@ class HookMode:
+@@ -309,6 +324,9 @@ class HookMode:
+         bundle.network_mode.write_text(f"{mode}\n")
+         bundle.record_gateways(gw_v4, gw_v6)
+         bundle.loopback_ports.write_text("".join(f"{p}\n" for p in self._config.loopback_ports))
++        if mode == CIRCUIT_MODE:
++            bundle.circuit.write_text(f"{self._config.circuit_gateway}\n")
++            bundle.write_inbound(self._config.circuit_inbound)
+         # The NFLOG reader reads no config, so the creation-time audit choice
+         # reaches it — and a later harvest — through the bundle.
+         audit_flag = str(self._config.audit_enabled).lower()
+@@ -535,6 +553,39 @@ class HookMode:
+             ) from unserved
+         return posture
+ 
++    @_one_authoring
++    def set_inbound(self, container: str, entries: Sequence[str]) -> ShieldState:
++        """Replace who may connect to a container on a circuit, now and at its next starts.
++
++        A running container's ruleset is rebuilt in the posture it holds.  An
++        entry that is gone also ends the connections made under it.  When the
++        rebuild fails, the record returns to what the kernel still enforces.
++
++        Raises:
++            RuntimeError: When the container is not on a circuit, or its
++                ruleset cannot be rebuilt.
++            ValueError: When an entry is malformed, with nothing changed.
++        """
++        sd = self._config.state_dir.resolve()
++        bundle = StateBundle(sd)
++        circuit = bundle.read_circuit()
++        if not circuit:
++            raise RuntimeError(f"{container} is not on a circuit")
++        RulesetBuilder(circuit=circuit, inbound=tuple(entries))  # raises on a malformed entry
++        with bundle.change():
++            before = bundle.read_inbound()
++            try:
++                self._record_inbound(sd, entries)
++                return self._rebuild_in_place(container)
++            except (RuntimeError, OSError):
++                self._record_inbound(sd, before)
++                raise
++
++    def _record_inbound(self, sd: Path, entries: Sequence[str]) -> None:
++        """Write *entries* to the bundle and into the ruleset the next start applies."""
++        StateBundle(sd).write_inbound(entries)
++        self._rewrite_replayed_artifacts(sd, dnsmasq_conf=False)
++
+     def _sync_fault(self, container: str, sd: Path) -> Exception | None:
+         """What kept dnsmasq off a config that changed during a reload's rebuild, or ``None``.
+ 
+@@ -1012,6 +1063,8 @@ class HookMode:
+             gateway_v4=gw_v4,
+             gateway_v6=gw_v6,
+             set_timeout=set_timeout,
++            circuit=StateBundle(sd).read_circuit(),
++            inbound=StateBundle(sd).read_inbound(),
+         )
+         bundle = StateBundle(sd)
+         ips = bundle.read_effective_ips()
+@@ -1079,7 +1132,9 @@ class HookMode:
          _write_in_place(bundle.resolv_conf, f"nameserver {upstream_dns}\noptions ndots:0\n")
  
      def _build_network_args(self, mode: str, gateway_v4: str) -> list[str]:
 -        """Build rootless network arguments (pasta, or slirp4netns at its recorded *gateway_v4*)."""
-+        """Build rootless network arguments (pasta, a circuit, or slirp4netns at its recorded *gateway_v4*)."""
++        """Build rootless network arguments (pasta, a circuit, or slirp4netns at *gateway_v4*)."""
 +        if mode == CIRCUIT_MODE:
 +            return ["--network", self._config.circuit_network]
          if os.geteuid() == 0:
              return []
          if mode == "slirp4netns":
+@@ -2341,6 +2396,8 @@ class HookMode:
+             gateway_v4=gw_v4,
+             gateway_v6=gw_v6,
+             set_timeout=set_timeout,
++            circuit=bundle.read_circuit(),
++            inbound=bundle.read_inbound(),
+         )
+ 
+     def _read_upstream_dns(self) -> str | None:
+diff --git a/src/terok_shield/nft/rules.py b/src/terok_shield/nft/rules.py
+index a970d53..a43fe39 100644
+--- a/src/terok_shield/nft/rules.py
++++ b/src/terok_shield/nft/rules.py
+@@ -133,6 +133,26 @@ _INPUT_CHAIN = """\
+     }"""
+ 
+ 
++_CIRCUIT_INPUT_CHAIN = """\
++    chain input {{
++        type filter hook input priority filter; policy drop;
++        iifname "lo" accept
++        ct state established ct direction reply accept
++        ct state related accept
++{accepts}
++        meta l4proto tcp reject with tcp reset
++        drop
++    }}"""
++"""The input chain of a container on a circuit, where the other members reach it directly.
++
++An incoming connection is matched on every packet, never as established, so
++that taking its rule away also ends the connection.
++"""
++
++INBOUND_HOST = "host"
++"""The inbound source that means a port published on the host."""
++
++
+ # ── RulesetBuilder ──────────────────────────────────────
+ 
+ 
+@@ -154,6 +174,8 @@ class RulesetBuilder:
+         gateway_v4: str = "",
+         gateway_v6: str = "",
+         set_timeout: str = "",
++        circuit: str = "",
++        inbound: tuple[str, ...] = (),
+     ) -> None:
+         """Create a builder with validated DNS, gateway, and port config.
+ 
+@@ -163,6 +185,11 @@ class RulesetBuilder:
+             gateway_v4: IPv4 gateway address (e.g. slirp4netns ``10.0.2.2``).
+             gateway_v6: IPv6 gateway address (e.g. slirp4netns ``fd00::2``).
+             set_timeout: dnsmasq-tier element timeout for the allow sets (e.g. ``30m``).
++            circuit: The bridge of the circuit the container is on, as
++                ``10.203.7.1/24``; empty for a container on its own network.
++            inbound: ``SOURCE:PORT`` entries that may open a TCP connection to a
++                container on a circuit; see
++                [`circuit_inbound`][terok_shield.ShieldConfig.circuit_inbound].
+         """
+         dns = safe_ip(dns)
+         for p in loopback_ports:
+@@ -174,6 +201,11 @@ class RulesetBuilder:
+         self._gateway_v4 = _safe_ipv4(gateway_v4) if gateway_v4 else ""
+         self._gateway_v6 = _safe_ipv6(gateway_v6) if gateway_v6 else ""
+         self._set_timeout = set_timeout
++        self._circuit = ipaddress.IPv4Interface(circuit) if circuit else None
++        self._input_chain = _INPUT_CHAIN
++        if self._circuit is not None:
++            accepts = "\n".join(_inbound_accept(entry, self._circuit) for entry in inbound)
++            self._input_chain = _CIRCUIT_INPUT_CHAIN.format(accepts=accepts)
+ 
+     # ── Ruleset generation ─────────────────────────────
+ 
+@@ -191,6 +223,7 @@ class RulesetBuilder:
+             self._range_reject(HARD_DENY_RANGES, PRIVATE_LOG_PREFIX),  # t00 absolute
+             self._match(TIER_OVERRIDE, "accept", ALLOWED_LOG_PREFIX),  # t10 break-glass
+             self._match(TIER_SECURITY_DENY, _REJECT, DENIED_LOG_PREFIX),  # t20 deny set
++            self._circuit_accept(),  # the other members of the circuit
+             self._pinned_accept(),  # the project's exact addresses, above RFC1918
+             self._range_reject(PRIVATE_RANGES, PRIVATE_LOG_PREFIX),  # t20 RFC1918
+             self._match(TIER_PROVIDER_ALLOW, "accept", ALLOWED_LOG_PREFIX),  # t30 provider
+@@ -238,6 +271,7 @@ class RulesetBuilder:
+             sections.extend(
+                 (
+                     self._match(TIER_OVERRIDE, "accept", ALLOWED_LOG_PREFIX),
++                    self._circuit_accept(),
+                     self._pinned_accept(),
+                 )
+             )
+@@ -248,6 +282,7 @@ class RulesetBuilder:
+                     self._range_reject(HARD_DENY_RANGES, PRIVATE_LOG_PREFIX),
+                     self._match(TIER_OVERRIDE, "accept", ALLOWED_LOG_PREFIX),
+                     self._match(TIER_SECURITY_DENY, _REJECT, DENIED_LOG_PREFIX),
++                    self._circuit_accept(),
+                     self._pinned_accept(),
+                     self._range_reject(PRIVATE_RANGES, PRIVATE_LOG_PREFIX),
+                 )
+@@ -410,8 +445,7 @@ class RulesetBuilder:
+         """Join non-empty rule sections with newlines."""
+         return "\n".join(s for s in sections if s)
+ 
+-    @staticmethod
+-    def _table(set_decls: str, output_body: str, *, policy: str) -> str:
++    def _table(self, set_decls: str, output_body: str, *, policy: str) -> str:
+         """Wrap set declarations and an output-chain body into the managed table."""
+         return (
+             f"table {NFT_TABLE} {{\n"
+@@ -420,7 +454,7 @@ class RulesetBuilder:
+             f"        type filter hook output priority filter; policy {policy};\n"
+             f"{output_body}\n"
+             f"    }}\n\n"
+-            f"{_INPUT_CHAIN}\n"
++            f"{self._input_chain}\n"
+             f"}}\n"
+         )
+ 
+@@ -520,6 +554,18 @@ class RulesetBuilder:
+             )
+         )
+ 
++    def _circuit_accept(self) -> str:
++        """Let a container on a circuit try every other member; that member's own input decides.
++
++        The bridge is no member: it is a way to the host.
++        """
++        if self._circuit is None:
++            return ""
++        return (
++            f"        ip daddr != {self._circuit.ip} ip daddr {self._circuit.network} "
++            f'meta l4proto tcp log group {NFLOG_GROUP} prefix "{ALLOWED_LOG_PREFIX}: " accept'
++        )
++
+     def _gateways(self) -> tuple[str, ...]:
+         """The slirp4netns gateway addresses this builder bakes in, validated; none under pasta."""
+         return tuple(safe_ip(gw) for gw in (self._gateway_v4, self._gateway_v6) if gw)
+@@ -630,6 +676,23 @@ class RulesetBuilder:
+         return "\n".join(lines)
+ 
+ 
++def _inbound_accept(entry: str, circuit: ipaddress.IPv4Interface) -> str:
++    """The input rules for one ``SOURCE:PORT`` entry on *circuit*.
++
++    Podman delivers a published port in one of two ways: from the bridge's
++    address, or from the visitor's own.  So ``host`` is the bridge, and
++    everybody outside the circuit.
++    """
++    source, _, port = entry.rpartition(":")
++    accept = f"tcp dport {_safe_port(int(port))} accept"
++    if source == INBOUND_HOST:
++        return (
++            f"        ip saddr {circuit.ip} {accept}\n"
++            f"        ip saddr != {circuit.network} {accept}"
++        )
++    return f"        ip saddr {ipaddress.IPv4Network(source)} {accept}"
++
++
+ # ── Set operations ──────────────────────────────────────
+ 
+ 
+diff --git a/src/terok_shield/state.py b/src/terok_shield/state.py
+index 4458899..98776ed 100644
+--- a/src/terok_shield/state.py
++++ b/src/terok_shield/state.py
+@@ -1230,6 +1230,28 @@ class StateBundle:
+         mode = self.read_network_mode()
+         return host_loopback_addresses(mode, self.read_gateways())
+ 
++    @property
++    def circuit(self) -> Path:
++        """Path to the bridge of the container's circuit; absent on a network of its own."""
++        return self.state_dir / "circuit"
++
++    def read_circuit(self) -> str:
++        """The circuit's bridge as ``10.203.7.1/24``; empty for a container not on one."""
++        return self.circuit.read_text().strip() if self.circuit.is_file() else ""
++
++    @property
++    def inbound(self) -> Path:
++        """Path to the list of who may connect to a container on a circuit."""
++        return self.state_dir / "inbound"
++
++    def read_inbound(self) -> tuple[str, ...]:
++        """The recorded ``SOURCE:PORT`` entries."""
++        return tuple(self.inbound.read_text().split()) if self.inbound.is_file() else ()
++
++    def write_inbound(self, entries: Iterable[str]) -> None:
++        """Record *entries* for every ruleset built from now on."""
++        self.inbound.write_text("".join(f"{entry}\n" for entry in entries))
++
+     @property
+     def loopback_ports(self) -> Path:
+         """Path to the per-container host-loopback TCP ports list.
 diff --git a/tests/unit/test_api_surface.py b/tests/unit/test_api_surface.py
-index 1fed5c5..ea06e01 100644
+index 1fed5c5..0ff0d8f 100644
 --- a/tests/unit/test_api_surface.py
 +++ b/tests/unit/test_api_surface.py
-@@ -123,6 +123,8 @@ class TestAPISurface:
+@@ -123,6 +123,10 @@ class TestAPISurface:
              "dns_cache_dir",
              "bypass_duration",
              "dnsmasq_path",
 +            "circuit_network",
 +            "circuit_gateway",
++            "circuit_dns",
++            "circuit_inbound",
          ]
  
          cfg = make_config()
-diff --git a/tests/unit/test_config.py b/tests/unit/test_config.py
-index c193bcb..463a5b9 100644
---- a/tests/unit/test_config.py
-+++ b/tests/unit/test_config.py
-@@ -17,6 +17,7 @@ from terok_shield.config import (
-     DnsTier,
-     ShieldConfig,
-     ShieldMode,
-+    ShieldRuntime,
-     ShieldState,
-     detect_dns_tier,
- )
-@@ -41,6 +42,26 @@ class TestShieldConfig:
-         assert cfg.audit_enabled
-         assert cfg.profiles_dir is None
- 
+diff --git a/tests/unit/test_circuit.py b/tests/unit/test_circuit.py
+new file mode 100644
+index 0000000..3dfefc1
+--- /dev/null
++++ b/tests/unit/test_circuit.py
+@@ -0,0 +1,190 @@
++# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
++# SPDX-License-Identifier: Apache-2.0
++
++"""Tests for a container on a circuit: a bridge network whose members reach each other directly."""
++
++import json
++from pathlib import Path
++from unittest import mock
++
++import pytest
++
++from terok_shield import ShieldConfig, ShieldRuntime, ShieldState
++from terok_shield.hooks.mode import HookMode
++from terok_shield.nft.rules import RulesetBuilder
++from terok_shield.run import ExecError
++from terok_shield.state import StateBundle
++
++from ..testnet import TEST_IP1
++
++GATEWAY = "10.203.7.1"
++BRIDGE = f"{GATEWAY}/24"
++SUBNET = "10.203.7.0/24"
++MEMBER = "10.203.7.10"
++NETWORK = "terok-circuit-demo"
++WEB_FROM_MEMBER = f"{MEMBER}:8000"
++
++
++@pytest.fixture
++def config(state_dir: Path) -> ShieldConfig:
++    """A container on a circuit that one member and the host may reach."""
++    return ShieldConfig(
++        state_dir=state_dir,
++        circuit_network=NETWORK,
++        circuit_gateway=BRIDGE,
++        circuit_inbound=(WEB_FROM_MEMBER, "host:8080"),
++    )
++
++
++@pytest.fixture(autouse=True)
++def _setup_is_done(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr("terok_shield.hooks.mode.require_setup", lambda _checks: None)
++
++
++def _mode(config: ShieldConfig) -> HookMode:
++    """A backend whose container is stopped until a test says otherwise."""
++    runner = mock.MagicMock()
++    runner.run.return_value = json.dumps({"host": {}, "version": {"Version": "5.8.0"}})
++    runner.nft_via_nsenter.return_value = ""
++    profiles = mock.MagicMock()
++    profiles.compose_profiles.return_value = []
++    return HookMode(
++        config=config,
++        runner=runner,
++        audit=mock.MagicMock(),
++        dns=mock.MagicMock(),
++        profiles=profiles,
++        ruleset=RulesetBuilder(),
++    )
++
++
++def _input_chain(ruleset: str) -> str:
++    return ruleset[ruleset.index("chain input") :]
++
++
++class TestRuleset:
++    """What the kernel is told."""
++
++    @pytest.mark.parametrize("build", ["build_up", "build_down"])
++    def test_inbound_is_only_what_is_named(self, build: str) -> None:
++        """Each entry is one accept, matched on every packet of the connection."""
++        builder = RulesetBuilder(circuit=BRIDGE, inbound=(WEB_FROM_MEMBER,))
++        chain = _input_chain(getattr(builder, build)())
++        assert f"ip saddr {MEMBER}/32 tcp dport 8000 accept" in chain
++        assert chain.count("dport") == 1
++        assert "ct state established,related accept" not in chain
++
++    def test_host_means_the_bridge_and_everybody_outside(self) -> None:
++        """Podman forwards a published port under either address, never under a member's."""
++        chain = _input_chain(RulesetBuilder(circuit=BRIDGE, inbound=("host:80",)).build_up())
++        assert f"ip saddr {GATEWAY} tcp dport 80 accept" in chain
++        assert f"ip saddr != {SUBNET} tcp dport 80 accept" in chain
++
++    def test_outbound_reaches_members_but_not_the_bridge(self) -> None:
++        """The accept stands above the private ranges the circuit lies in."""
++        up = RulesetBuilder(circuit=BRIDGE).build_up()
++        accept = f"ip daddr != {GATEWAY} ip daddr {SUBNET} meta l4proto tcp"
++        assert up.index(accept) < up.index("ip daddr 10.0.0.0/8")
++
++    def test_a_container_of_its_own_is_unchanged(self) -> None:
++        """Without a circuit nobody connects to it, and entries mean nothing."""
++        assert RulesetBuilder(inbound=("host:80",)).build_up() == RulesetBuilder().build_up()
++
++    @pytest.mark.parametrize("entry", ["", "80", "host:", "host:0", "10.0.0.1/8:80", "a; b:80"])
++    def test_malformed_entries_are_refused(self, entry: str) -> None:
++        """Nothing unparsed reaches nft."""
++        with pytest.raises(ValueError):  # noqa: PT011 - ipaddress words some of these
++            RulesetBuilder(circuit=BRIDGE, inbound=(entry,))
++
++
++class TestConfig:
++    """Circuits that could not work."""
++
 +    @pytest.mark.parametrize(
-+        ("extra", "message"),
++        "wrong",
 +        [
-+            ({"circuit_gateway": ""}, "belong together"),
-+            ({"circuit_network": ""}, "belong together"),
-+            ({"circuit_network": "net:ip=10.0.0.9"}, "invalid circuit network"),
-+            ({"circuit_gateway": "fd00::1"}, "Expected 4 octets"),
-+            ({"loopback_ports": (9418,)}, "socket mode"),
-+            ({"runtime": ShieldRuntime.KRUN}, "krun"),
++            {"circuit_gateway": ""},
++            {"circuit_gateway": GATEWAY},
++            {"circuit_network": ""},
++            {"circuit_network": "", "circuit_gateway": ""},
++            {"circuit_network": "net:ip=10.0.0.1"},
++            {"loopback_ports": (9418,)},
++            {"runtime": ShieldRuntime.KRUN},
 +        ],
 +    )
-+    def test_a_circuit_that_could_not_work_is_refused(
-+        self, make_config, extra: dict[str, object], message: str
-+    ) -> None:
-+        """Half a circuit, or one the container could not use, fails before launch."""
-+        circuit = {"circuit_network": "terok-circuit-demo", "circuit_gateway": "10.203.7.1"}
-+        make_config(**circuit)
-+        with pytest.raises(ValueError, match=message):
-+            make_config(**{**circuit, **extra})
-+
-     def test_full_construction(self, make_config, state_dir: Path) -> None:
-         """Construct with all fields specified."""
-         cfg = make_config(
-diff --git a/tests/unit/test_hook_mode_class.py b/tests/unit/test_hook_mode_class.py
-index 7d7940a..f8a55c2 100644
---- a/tests/unit/test_hook_mode_class.py
-+++ b/tests/unit/test_hook_mode_class.py
-@@ -98,6 +98,9 @@ from ..testnet import (
- from .helpers import write_lines
- 
- # Modern podman info JSON — hooks-dir persists (>= 5.6.0), pasta default
-+_CIRCUIT = "terok-circuit-demo"
-+_CIRCUIT_GATEWAY = "10.203.7.1"
-+
- _MODERN_PODMAN_INFO = json.dumps(
-     {"host": {"rootlessNetworkCmd": "pasta"}, "version": {"Version": "5.8.0"}}
- )
-@@ -1669,6 +1672,30 @@ def test_pre_start_slirp4netns_network_args(
-     assert bundle.read_gateways() == (SLIRP4NETNS_GATEWAY, SLIRP4NETNS_GATEWAY_V6)
- 
- 
-+@mock.patch("terok_shield.hooks.mode.HooksInstaller.check_setup", return_value=())
-+def test_pre_start_joins_a_circuit(
-+    _has_hooks: mock.Mock,
-+    monkeypatch: pytest.MonkeyPatch,
-+    make_hook_mode: HookModeHarnessFactory,
-+    make_config: ConfigFactory,
-+) -> None:
-+    """A container on a circuit gets that network, its name server and no way to the host."""
-+    _set_euid(monkeypatch, 1000)
-+    harness = make_hook_mode(
-+        config=make_config(circuit_network=_CIRCUIT, circuit_gateway=_CIRCUIT_GATEWAY)
-+    )
-+    harness.runner.run.return_value = _MODERN_PODMAN_INFO
-+    harness.profiles.compose_profiles.return_value = []
-+
-+    args = harness.mode.pre_start("test", ["dev-standard"])
-+
-+    assert args[args.index("--network") + 1] == _CIRCUIT
-+    assert not [arg for arg in args if arg.startswith(CONTAINER_HOSTNAME)]
-+    bundle = StateBundle(harness.config.state_dir)
-+    assert bundle.read_gateways() == ("", "")
-+    assert _CIRCUIT_GATEWAY in bundle.ruleset.read_text(encoding="utf-8")
++    def test_refused(self, state_dir: Path, wrong: dict) -> None:
++        """Half a circuit, a network name with options, and what a bridge cannot carry."""
++        right = {
++            "circuit_network": NETWORK,
++            "circuit_gateway": BRIDGE,
++            "circuit_inbound": ("host:80",),
++        }
++        with pytest.raises(ValueError, match="circuit"):
++            ShieldConfig(state_dir=state_dir, **{**right, **wrong})
 +
 +
- def test_pre_start_with_global_hooks_skips_hooks_dir(
-     monkeypatch: pytest.MonkeyPatch,
-     make_hook_mode: HookModeHarnessFactory,
++class TestLaunch:
++    """Preparing a container for a circuit."""
++
++    def test_joins_the_network_and_records_it(self, config: ShieldConfig) -> None:
++        """The bundle alone is enough for the hook and for every later rebuild."""
++        args = _mode(config).pre_start("web", [])
++        assert args[args.index("--network") + 1] == NETWORK
++        assert "--add-host" not in args
++        bundle = StateBundle(config.state_dir)
++        assert (bundle.read_circuit(), bundle.read_inbound()) == (BRIDGE, config.circuit_inbound)
++        assert f"ip saddr {MEMBER}/32 tcp dport 8000 accept" in bundle.ruleset.read_text()
++        assert f"dport 53 ip daddr {GATEWAY} accept" in bundle.ruleset.read_text()
++
++    def test_without_dns_the_name_server_is_out_of_reach(self, state_dir: Path) -> None:
++        """Lookups would otherwise carry data past a list of allowed addresses."""
++        config = ShieldConfig(
++            state_dir=state_dir, circuit_network=NETWORK, circuit_gateway=BRIDGE, circuit_dns=False
++        )
++        _mode(config).pre_start("db", [], project_allow=[f"{TEST_IP1}:443"])
++        bundle = StateBundle(state_dir)
++        assert f"dport 53 ip daddr {GATEWAY}" not in bundle.ruleset.read_text()
++        assert GATEWAY not in bundle.resolv_conf.read_text()
++        assert not bundle.dnsmasq_conf.exists()
++
++
++class TestSetInbound:
++    """Changing who may connect."""
++
++    def test_stopped_container_learns_it_for_its_next_start(self, config: ShieldConfig) -> None:
++        """Any later caller works from the bundle, not from the launch's config."""
++        _mode(config).pre_start("web", [])
++        later = _mode(ShieldConfig(state_dir=config.state_dir))
++        with mock.patch.object(later, "confirmed_posture", return_value=ShieldState.OFFLINE):
++            assert later.set_inbound("web", ["host:9000"]) is ShieldState.OFFLINE
++        chain = _input_chain(StateBundle(config.state_dir).ruleset.read_text())
++        assert "dport 9000" in chain
++        assert "dport 8000" not in chain
++
++    def test_failed_rebuild_keeps_the_old_list(self, config: ShieldConfig) -> None:
++        """The record says what the kernel still enforces."""
++        mode = _mode(config)
++        mode.pre_start("web", [])
++        before = StateBundle(config.state_dir).ruleset.read_text()
++        with (
++            mock.patch.object(mode, "confirmed_posture", return_value=ShieldState.UP),
++            mock.patch.object(mode, "inspect"),
++            mock.patch.object(mode, "shield_up", side_effect=ExecError(["nft"], 1, "no")),
++            pytest.raises(RuntimeError, match="rebuild"),
++        ):
++            mode.set_inbound("web", [])
++        bundle = StateBundle(config.state_dir)
++        assert bundle.read_inbound() == config.circuit_inbound
++        assert bundle.ruleset.read_text() == before
++
++    def test_refusals_change_nothing(self, config: ShieldConfig, tmp_path: Path) -> None:
++        """A malformed entry, and a container that is not on a circuit."""
++        mode = _mode(config)
++        mode.pre_start("web", [])
++        with pytest.raises(ValueError):  # noqa: PT011 - worded by int()
++            mode.set_inbound("web", ["host:http"])
++        assert StateBundle(config.state_dir).read_inbound() == config.circuit_inbound
++        elsewhere = tmp_path / "plain"
++        elsewhere.mkdir()
++        with pytest.raises(RuntimeError, match="not on a circuit"):
++            _mode(ShieldConfig(state_dir=elsewhere)).set_inbound("task", [])

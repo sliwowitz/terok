@@ -5,13 +5,15 @@
 
 A project's ``circuit:`` section is a recipe.  It names service containers and
 the connections they may make; terok's tasks join the same network.  This
-module holds the recipe, the addresses and live changes terok remembers for
-it, and the nftables ruleset both come to.  Nothing here runs a command:
+module holds the recipe, and the addresses and live changes terok remembers
+for it.  Nothing here runs a command:
 [`terok.lib.orchestration.circuits`][terok.lib.orchestration.circuits] does.
 
 Two rule lists, because two different questions are asked:
 
 * ``inside`` says which member may open a connection to which other member.
+  The receiving member's shield decides, so a rule lives in one place
+  ([`inbound`][terok.lib.core.circuit.CircuitState.inbound]).
 * ``leaving`` says which *service* may open a connection to the outside.
   A task's way out stays with its own shield, which knows names, tiers and
   the operator's live approvals.
@@ -29,12 +31,8 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from .paths import core_state_dir
-
-if TYPE_CHECKING:
-    from .project_model import ProjectConfig
 
 TASKS = "tasks"
 """The name rules use for every task container on the circuit."""
@@ -46,7 +44,6 @@ CIRCUIT_PREFIX = 24
 """Every circuit is a /24: half for services, half for tasks."""
 
 _GATEWAY_OFFSET = 1
-_KEEPER_OFFSET = 2
 _FIRST_SERVICE_OFFSET = 10
 _TASK_PREFIX = CIRCUIT_PREFIX + 1
 MAX_SERVICES = 100
@@ -153,12 +150,12 @@ def validate_subnet(text: str) -> str:
 
 
 def _outside_address(rule: Rule) -> str:
-    """The IPv4 address or range a leaving rule opens."""
+    """The IPv4 address a leaving rule opens."""
     try:
-        return str(ipaddress.IPv4Network(rule.target, strict=False))
+        return str(ipaddress.IPv4Address(rule.target))
     except ValueError as exc:
         raise ValueError(
-            f"circuit rule '{rule}': name an IPv4 address or range outside, not a host name"
+            f"circuit rule '{rule}': name one IPv4 address outside, not a range or a host name"
         ) from exc
 
 
@@ -182,11 +179,6 @@ class CircuitState:
         return "tkc" + hashlib.sha256(self.project.encode()).hexdigest()[:10]
 
     @property
-    def table(self) -> str:
-        """Name of the circuit's two nftables tables, one per family."""
-        return f"terok_{self.bridge}"
-
-    @property
     def network(self) -> str:
         """Name of the Podman network."""
         return f"terok-circuit-{self.project}"
@@ -197,9 +189,9 @@ class CircuitState:
         return self._address(_GATEWAY_OFFSET)
 
     @property
-    def keeper(self) -> str:
-        """Address of the idle container that keeps the network in place."""
-        return self._address(_KEEPER_OFFSET)
+    def gateway_interface(self) -> str:
+        """The bridge's address with the circuit's prefix, as the shield wants it."""
+        return f"{self.gateway}/{CIRCUIT_PREFIX}"
 
     @property
     def task_range(self) -> str:
@@ -234,6 +226,17 @@ class CircuitState:
         """The inside rules in force: the recipe's, plus what was opened, less what was cut."""
         rules = dict.fromkeys((*circuit.inside, *self.opened))
         return tuple(rule for rule in rules if rule not in self.cut)
+
+    def inbound(self, circuit: Circuit, member: str) -> tuple[str, ...]:
+        """Who may connect to *member*, as the shield's ``SOURCE:PORT``; nobody while frozen."""
+        if self.frozen:
+            return ()
+        where = {TASKS: self.task_range, **self.addresses}
+        return tuple(
+            f"{where[rule.source]}:{rule.port}"
+            for rule in self.effective_inside(circuit)
+            if rule.target == member
+        )
 
     def open(self, circuit: Circuit, rule: Rule) -> CircuitState:
         """Permit *rule* from now on."""
@@ -302,25 +305,13 @@ class CircuitState:
 
 
 def circuits_dir() -> Path:
-    """Directory of the circuits' state files and service logs."""
+    """Directory of the circuits' state files and the shield bundles of their services."""
     return core_state_dir() / "circuits"
 
 
 def state_path(project: str) -> Path:
     """The state file of *project*'s circuit."""
     return circuits_dir() / f"{project}.json"
-
-
-def circuit_grants(project: ProjectConfig) -> tuple[str, ...]:
-    """The service addresses a task's own shield must let through.
-
-    Whole addresses, not ports: on the circuit, the circuit's rules decide,
-    so that opening or cutting a connection happens in one place.
-    """
-    if project.circuit is None:
-        return ()
-    state = CircuitState.load(project.name)
-    return () if state is None else tuple(state.addresses.values())
 
 
 def pick_subnet(taken: Iterable[str]) -> str:
@@ -330,101 +321,3 @@ def pick_subnet(taken: Iterable[str]) -> str:
         if not any(net.version == 4 and candidate.overlaps(net) for net in used):
             return str(candidate)
     raise CircuitError(f"no free circuit subnet left in {DEFAULT_POOL}; set circuit.subnet")
-
-
-# ── The ruleset ─────────────────────────────────────────
-
-
-def ruleset(circuit: Circuit, state: CircuitState) -> str:
-    """The nftables script that makes *circuit* true, replacing any earlier version at once.
-
-    Two tables, because Linux asks two different hooks.  Traffic between
-    members never leaves the bridge, so the ``bridge`` table judges it.  A
-    filter in the routed path would miss it unless a host-wide kernel setting
-    happened to send it there.  Traffic that leaves is routed, so the
-    ``inet`` table judges that, and what is addressed to the bridge itself.
-
-    Each table first lets everything through that is not this circuit's, so
-    other Podman networks of the same user keep working beside it.
-    """
-    tasks = state.task_range
-    where = {TASKS: tasks, **state.addresses}
-    inside = [] if state.frozen else state.effective_inside(circuit)
-    leaving = [] if state.frozen else circuit.leaving
-    bridge, table = state.bridge, state.table
-
-    between: list[str] = []
-    for rule in inside:
-        source, target = where[rule.source], where[rule.target]
-        between += [
-            f"ip saddr {source} ip daddr {target} tcp dport {rule.port} accept",
-            # The reply direction, without connection tracking: a packet that
-            # opens a connection never matches, so the target cannot call back.
-            f"ip saddr {target} ip daddr {source} tcp sport {rule.port} "
-            "tcp flags & (syn | ack) != syn accept",
-        ]
-    out = [
-        f'iifname "{bridge}" ip saddr {where[rule.source]} '
-        f"ip daddr {_outside_address(rule)} tcp dport {rule.port} accept"
-        for rule in leaving
-    ]
-    # A reply may come in; the outgoing direction is matched on every packet,
-    # so cutting or freezing also ends a connection that is already open.
-    replies = [f'oifname "{bridge}" ct state established,related accept']
-    names = [f"ip saddr {tasks} meta l4proto {{ tcp, udp }} th dport 53 accept"]
-    if state.frozen:
-        replies, names = [], []
-    else:
-        # A task's shield, inside its own container, decides what gets this far.
-        out.append(f'iifname "{bridge}" oifname != "{bridge}" ip saddr {tasks} accept')
-
-    def chain(name: str, hook: str, lines: Iterable[str]) -> list[str]:
-        head = f"type filter hook {hook} priority filter; policy accept;"
-        return [f"  chain {name} {{", *(f"    {line}" for line in (head, *lines)), "  }"]
-
-    return "\n".join(
-        [
-            *_fresh_table("bridge", table),
-            *chain(
-                "inside",
-                "forward",
-                [
-                    f'meta ibrname != "{bridge}" accept',
-                    *([] if state.frozen else ["ether type arp accept"]),
-                    *between,
-                    "counter drop",
-                ],
-            ),
-            "}",
-            *_fresh_table("inet", table),
-            *chain(
-                "leaving",
-                "forward",
-                [
-                    f'iifname != "{bridge}" oifname != "{bridge}" accept',
-                    # Bridged packets reach this hook on some hosts; judged above.
-                    f'iifname "{bridge}" oifname "{bridge}" accept',
-                    *replies,
-                    *out,
-                    "counter reject",
-                ],
-            ),
-            *chain(
-                "gateway",
-                "input",
-                [
-                    f'iifname != "{bridge}" accept',
-                    "ct state established,related accept",
-                    *names,
-                    "counter reject",
-                ],
-            ),
-            "}",
-            "",
-        ]
-    )
-
-
-def _fresh_table(family: str, name: str) -> list[str]:
-    """Open table *name* empty: declared so that the delete never fails, then deleted."""
-    return [f"table {family} {name}", f"delete table {family} {name}", f"table {family} {name} {{"]

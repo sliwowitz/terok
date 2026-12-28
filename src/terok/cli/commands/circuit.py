@@ -17,13 +17,14 @@ if TYPE_CHECKING:
 
 _VERBS = {
     "up": "Start the circuit, or apply an edited recipe to a running one",
-    "down": "Stop the services and drop live changes; volumes stay",
+    "down": "Remove the service containers and drop live changes; volumes stay",
     "status": "Show members and rules",
     "open": "Permit one connection now, until the circuit goes down",
     "cut": "Refuse one connection now, ending what it carries",
-    "freeze": "Stop all traffic on the circuit without stopping anything",
-    "thaw": "Let traffic run again after a freeze",
+    "freeze": "Refuse every connection between members without stopping anything",
+    "thaw": "Permit connections again after a freeze",
     "reset": "Restart the services with empty volumes",
+    "commands": "Print the podman commands that make the circuit without terok",
 }
 
 
@@ -76,9 +77,11 @@ def _run(api: ModuleType, args: argparse.Namespace) -> None:
             print(f"Frozen. Thaw with: terok circuit thaw {project}")
         case "thaw":
             api.circuit_freeze(project, frozen=False)
-            print("Traffic runs again.")
+            print("Connections are permitted again.")
         case "reset":
             _print_status(api.circuit_reset(project))
+        case "commands":
+            print("\n".join(api.circuit_commands(project)))
 
 
 def _print_status(status: CircuitStatus) -> None:

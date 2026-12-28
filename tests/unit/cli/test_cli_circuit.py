@@ -64,6 +64,13 @@ def test_verbs_reach_the_library(
     call.assert_called_once_with(*args, **kwargs)
 
 
+def test_commands_are_ready_for_a_shell(capsys: pytest.CaptureFixture[str]) -> None:
+    """One command to a line, and nothing else."""
+    with patch(f"{_API}.circuit_commands", return_value=("podman a", "podman b")):
+        _run("commands", "demo")
+    assert capsys.readouterr().out == "podman a\npodman b\n"
+
+
 @pytest.mark.parametrize("error", [CircuitError("it is down"), ValueError("it is down")])
 def test_errors_end_the_command_plainly(error: Exception) -> None:
     """The operator gets the message, not a traceback."""

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,37 +20,47 @@ from terok.lib.core.circuit import (
     CircuitState,
     Rule,
     Service,
-    circuit_grants,
 )
 from terok.lib.orchestration import circuits
+from tests.testfs import MOCK_BASE
+from tests.testnet import TEST_IP
 
 PROJECT = "demo"
 NETWORK = f"terok-circuit-{PROJECT}"
+DB, WEB = f"{NETWORK}.db", f"{NETWORK}.web"
+
+
+@dataclass(frozen=True)
+class _Config:
+    """The settings circuits change on a sandbox config."""
+
+    circuit_network: str = ""
+    circuit_dns: bool = True
+    circuit_inbound: tuple[str, ...] = ()
+    shield_profiles: tuple[str, ...] = ("dev-standard",)
 
 
 class FakePodman:
-    """Networks, containers and nftables tables, changed by the commands circuits run."""
+    """Networks and containers, changed by the commands circuits run."""
 
     def __init__(self) -> None:
         self.version = "5.7.0"
         self.calls: list[tuple[str, ...]] = []
         self.networks: set[str] = set()
-        self.containers: dict[str, dict[str, str]] = {}
-        self.tables: set[str] = set()
-        self.nft_fails = False
+        self.containers: dict[str, dict] = {}
         self.network_in_use = False
 
     def __call__(
-        self, *args: str, stdin: str | None = None, check: bool = True, timeout: float = 0
+        self, *args: str, check: bool = True, timeout: float = 0
     ) -> subprocess.CompletedProcess[str]:
         """Stand in for ``circuits._podman``."""
         self.calls.append(args)
-        code, out = self._run(args, stdin or "")
+        code, out = self._run(args)
         if check and code:
             raise CircuitError(f"podman {args[0]} failed")
         return subprocess.CompletedProcess(args, code, out, "")
 
-    def _run(self, args: tuple[str, ...], stdin: str) -> tuple[int, str]:
+    def _run(self, args: tuple[str, ...]) -> tuple[int, str]:
         match args:
             case ("version", *_):
                 return 0, self.version
@@ -62,42 +74,83 @@ class FakePodman:
                 self.networks.discard(name)
             case ("network", "ls", *_):
                 return 0, "[]"
-            case ("unshare", _, "nft", "-f", "-"):
-                if self.nft_fails:
-                    return 1, ""
-                self._load(stdin)
-            case ("unshare", _, "nft", "list", "tables"):
-                return 0, "\n".join(sorted(self.tables))
             case ("run", *_):
-                name = args[args.index("--name") + 1]
                 labels = [args[i + 1] for i, arg in enumerate(args) if arg == "--label"]
-                self.containers[name] = dict(label.split("=", 1) for label in labels)
-            case ("pod", "exists", _):
-                return 1, ""
+                self.add(
+                    args[args.index("--name") + 1],
+                    labels=dict(label.split("=", 1) for label in labels),
+                    command=["podman", *args],
+                )
+            case ("start", name):
+                self.containers[name]["State"]["Running"] = True
             case ("rm", *names):
                 for name in names:
                     self.containers.pop(name, None)
             case ("ps", *_):
-                rows = [{"Names": [n], "Labels": c} for n, c in self.containers.items()]
-                if any(arg.startswith("label=") for arg in args):
-                    rows = [row for row in rows if "terok.circuit.recipe" in row["Labels"]]
-                return 0, json.dumps(rows)
+                return 0, "\n".join(self.containers)
+            case ("inspect", "--type", _, *names):
+                return 0, json.dumps([self.containers[name] for name in names])
+            case ("inspect", name, _, what):
+                command = json.dumps(self.containers[name]["Config"]["CreateCommand"])
+                return 0, command if "CreateCommand" in what else "4711"
         return 0, ""
 
-    def _load(self, script: str) -> None:
-        for line in script.splitlines():
-            if line.startswith("delete "):
-                self.tables.discard(line.removeprefix("delete "))
-            elif line.startswith("table "):
-                self.tables.add(line.removesuffix(" {"))
+    def add(
+        self,
+        name: str,
+        *,
+        labels: dict[str, str] | None = None,
+        command: list[str] | None = None,
+        port: int | None = None,
+        shielded: bool = True,
+    ) -> None:
+        """Put a running container on the network."""
+        bundle = {"terok.shield.state_dir": f"{MOCK_BASE}/{name}/shield"}
+        self.containers[name] = {
+            "Name": name,
+            "State": {"Running": True},
+            "Config": {
+                "Labels": labels,
+                "Annotations": bundle if shielded else None,
+                "CreateCommand": command,
+            },
+            "HostConfig": {"PortBindings": {f"{port}/tcp": [{}]} if port else None},
+        }
+
+    def stop(self, *names: str) -> None:
+        """Stop containers behind terok's back."""
+        for name in names:
+            self.containers[name]["State"]["Running"] = False
 
     def verbs(self) -> list[str]:
         """What was done, by its first words, without the questions asked in between."""
-        asked = {"ps", "version", "network exists", "network ls", "pod exists"}
-        names = [
-            " ".join(call[:2]) if call[0] in {"network", "pod"} else call[0] for call in self.calls
-        ]
+        asked = {"ps", "inspect", "unshare", "version", "network exists", "network ls"}
+        names = [" ".join(call[:2]) if call[0] == "network" else call[0] for call in self.calls]
         return [name for name in names if name not in asked]
+
+
+class FakeShield:
+    """What every member's shield was last told, in place of ``ShieldManager``."""
+
+    inbound: dict[str, tuple[str, ...]] = {}
+    launched: dict[str, tuple[object, tuple[str, ...]]] = {}
+    refuses: str = ""
+
+    def __init__(self, task_dir: Path, cfg: object) -> None:
+        self._dir, self._cfg = task_dir, cfg
+
+    def pre_start(self, container: str, *, project_allow: tuple[str, ...]) -> list[str]:
+        """Remember the policy a service was created with."""
+        assert self._dir.is_dir()
+        self.launched[container] = (self._cfg, project_allow)
+        self.inbound[container] = self._cfg.circuit_inbound
+        return ["--network", self._cfg.circuit_network]
+
+    def set_inbound(self, container: str, entries: tuple[str, ...]) -> None:
+        """Remember the new list, unless this container's shield is to fail."""
+        if container == self.refuses:
+            raise RuntimeError("the kernel said no")
+        self.inbound[container] = entries
 
 
 def _recipe(**changes: object) -> Circuit:
@@ -119,7 +172,20 @@ def project(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 @pytest.fixture
-def podman(monkeypatch: pytest.MonkeyPatch, project: SimpleNamespace) -> FakePodman:
+def shield(monkeypatch: pytest.MonkeyPatch) -> type[FakeShield]:
+    """A fresh fake shield."""
+    fake = type("Shield", (FakeShield,), {"inbound": {}, "launched": {}})
+    monkeypatch.setattr(circuits, "ShieldManager", fake)
+    monkeypatch.setattr(
+        circuits, "make_sandbox_config", lambda _project: _Config(circuit_network=NETWORK)
+    )
+    return fake
+
+
+@pytest.fixture
+def podman(
+    monkeypatch: pytest.MonkeyPatch, project: SimpleNamespace, shield: type[FakeShield]
+) -> FakePodman:
     """The fake, in place of the real one."""
     fake = FakePodman()
     monkeypatch.setattr(circuits, "_podman", fake)
@@ -127,17 +193,20 @@ def podman(monkeypatch: pytest.MonkeyPatch, project: SimpleNamespace) -> FakePod
     return fake
 
 
+def _addresses() -> dict[str, str]:
+    state = CircuitState.load(PROJECT)
+    assert state is not None
+    return dict(state.addresses)
+
+
 class TestUp:
     """Starting a circuit."""
 
-    def test_rules_come_before_the_first_service(self, podman: FakePodman) -> None:
-        """Network, keeper, rules, a look at the rules, and only then the services."""
-        status = circuits.circuit_up(PROJECT)
-        assert status.up
-        assert podman.verbs()[:6] == [
-            *("network create", "pod create", "pod start"),
-            *("unshare", "unshare", "run"),
-        ]
+    def test_nothing_runs_but_the_services(self, podman: FakePodman) -> None:
+        """A network and the recipe's containers, in recipe order."""
+        assert circuits.circuit_up(PROJECT).up
+        assert list(podman.containers) == [DB, WEB]
+        assert podman.verbs()[0] == "network create"
 
     @pytest.mark.parametrize("version", ["4.9.3", "5.5.2"])
     def test_old_podman_is_refused_before_anything_happens(
@@ -149,12 +218,19 @@ class TestUp:
             circuits.circuit_up(PROJECT)
         assert podman.verbs() == []
 
-    def test_no_service_starts_without_rules(self, podman: FakePodman) -> None:
-        """A ruleset the kernel refuses stops the start."""
-        podman.nft_fails = True
-        with pytest.raises(CircuitError):
-            circuits.circuit_up(PROJECT)
-        assert "run" not in podman.verbs()
+    def test_a_service_gets_exactly_what_the_recipe_says(
+        self, podman: FakePodman, shield: type[FakeShield], project: SimpleNamespace
+    ) -> None:
+        """No allowlist profile, no name server, the listed ways in and out."""
+        project.circuit = _recipe(leaving=(Rule("web", TEST_IP, 443),))
+        circuits.circuit_up(PROJECT)
+        config, allowed = shield.launched[WEB]
+        assert (config.shield_profiles, config.circuit_dns) == ((), False)
+        assert config.circuit_inbound == ("10.203.0.128/25:8000",)
+        assert allowed == (f"{TEST_IP}:443",)
+        config, allowed = shield.launched[DB]
+        assert config.circuit_inbound == (f"{_addresses()['web']}:5432",)
+        assert allowed == ()
 
     def test_only_a_changed_service_is_replaced(
         self, podman: FakePodman, project: SimpleNamespace
@@ -163,18 +239,31 @@ class TestUp:
         circuits.circuit_up(PROJECT)
         podman.calls.clear()
         circuits.circuit_up(PROJECT)
-        assert "run" not in podman.verbs()
+        assert podman.verbs() == []
         project.circuit = _recipe(services=(Service("db", "postgres:17"), Service("web", "web:2")))
         circuits.circuit_up(PROJECT)
         (started,) = [call for call in podman.calls if call[0] == "run"]
         assert started[-1] == "web:2"
 
-    def test_services_get_no_say_over_the_network(self, podman: FakePodman) -> None:
-        """A service can neither change its address nor forge packets."""
+    def test_an_edited_rule_reaches_running_members(
+        self, podman: FakePodman, project: SimpleNamespace, shield: type[FakeShield]
+    ) -> None:
+        """Rules change in place; nothing is restarted for them."""
         circuits.circuit_up(PROJECT)
-        started = next(call for call in podman.calls if call[0] == "run")
-        assert started[started.index("--cap-drop") + 1] == "NET_ADMIN,NET_RAW"
-        assert started[started.index("--network") + 1] == NETWORK
+        podman.calls.clear()
+        project.circuit = _recipe(inside=())
+        circuits.circuit_up(PROJECT)
+        assert shield.inbound == {DB: (), WEB: ()}
+        assert podman.verbs() == []
+
+    def test_a_stopped_service_is_started_not_replaced(self, podman: FakePodman) -> None:
+        """After a reboot, say: the container is as good as it was."""
+        circuits.circuit_up(PROJECT)
+        podman.stop(DB)
+        assert not circuits.circuit_status(PROJECT).up
+        podman.calls.clear()
+        assert circuits.circuit_up(PROJECT).up
+        assert podman.verbs() == ["start"]
 
     def test_moving_to_another_subnet_needs_a_stop(
         self, podman: FakePodman, project: SimpleNamespace
@@ -195,26 +284,57 @@ class TestRunning:
     def _up(self, podman: FakePodman) -> None:
         circuits.circuit_up(PROJECT)
 
-    def test_live_change_is_remembered_only_once_in_force(self, podman: FakePodman) -> None:
-        """After a refused ruleset, the state still says what the kernel does."""
-        podman.nft_fails = True
-        with pytest.raises(CircuitError):
-            circuits.circuit_cut(PROJECT, "web -> db:5432")
-        assert circuits.circuit_status(PROJECT).cut == ()
-        podman.nft_fails = False
+    def test_a_change_goes_to_the_receiving_end(self, shield: type[FakeShield]) -> None:
+        """Opening and cutting touch one member's list."""
+        shield.inbound.clear()
+        circuits.circuit_open(PROJECT, "tasks -> db:5432")
+        web = f"{_addresses()['web']}:5432"
+        assert shield.inbound == {DB: (web, "10.203.0.128/25:5432")}
         circuits.circuit_cut(PROJECT, "web -> db:5432")
-        assert circuits.circuit_status(PROJECT).cut == (Rule("web", "db", 5432),)
+        assert shield.inbound == {DB: ("10.203.0.128/25:5432",)}
 
-    def test_services_without_rules_are_stopped(self, podman: FakePodman) -> None:
-        """Should the rules vanish, the next command does not leave services running."""
-        podman.tables.clear()
-        with pytest.raises(CircuitError, match="services were stopped"):
-            circuits.circuit_freeze(PROJECT)
-        assert podman.containers == {}
+    def test_tasks_keep_their_published_ports(
+        self, podman: FakePodman, shield: type[FakeShield]
+    ) -> None:
+        """A rule about tasks reaches stopped ones too; a container without a shield is let be."""
+        podman.add("demo-toad-1", port=8080)
+        podman.add("demo-cli-2")
+        podman.add("by-hand", shielded=False)
+        podman.stop("demo-cli-2")
+        shield.inbound.clear()
+        circuits.circuit_open(PROJECT, "web -> tasks:3000")
+        web = f"{_addresses()['web']}:3000"
+        assert shield.inbound == {"demo-toad-1": (web, "host:8080"), "demo-cli-2": (web,)}
+        circuits.circuit_freeze(PROJECT)
+        assert shield.inbound["demo-toad-1"] == ("host:8080",)
+        assert shield.inbound[DB] == shield.inbound[WEB] == ()
+
+    def test_failed_change_is_taken_back(
+        self, podman: FakePodman, shield: type[FakeShield]
+    ) -> None:
+        """When one member refuses, the others return to what is remembered."""
+        podman.add("demo-cli-1")
+        podman.add("demo-cli-2")
+        shield.refuses = "demo-cli-2"
+        with pytest.raises(CircuitError, match="demo-cli-2.*the kernel said no"):
+            circuits.circuit_open(PROJECT, "web -> tasks:3000")
+        assert shield.inbound["demo-cli-1"] == ()
+        assert circuits.circuit_status(PROJECT).opened == ()
+
+    def test_commands_make_the_same_circuit(self, podman: FakePodman) -> None:
+        """Network first, then each service as it was created."""
+        network, db, web = circuits.circuit_commands(PROJECT)
+        assert network.startswith("podman network create ")
+        assert db.startswith("podman run ")
+        assert db.endswith(" postgres:17")
+        assert web.endswith(" web:1")
+        podman("rm", WEB)
+        with pytest.raises(CircuitError, match="not started yet: web"):
+            circuits.circuit_commands(PROJECT)
 
     def test_down_waits_for_tasks(self, podman: FakePodman) -> None:
         """Running tasks are named and left alone."""
-        podman.containers["demo-cli-1"] = {}
+        podman.add("demo-cli-1")
         with pytest.raises(CircuitError, match="demo-cli-1"):
             circuits.circuit_down(PROJECT)
         assert len(podman.containers) == 3
@@ -227,8 +347,6 @@ class TestRunning:
         assert not [call for call in podman.calls if call[0] == "network" and "--force" in call]
         status = circuits.circuit_status(PROJECT)
         assert (status.up, status.opened) == (False, ())
-        with pytest.raises(CircuitError, match="is down. Run: terok circuit up demo"):
-            circuits.circuit_freeze(PROJECT)
 
     def test_remove_takes_volumes_too_even_after_down(self, podman: FakePodman) -> None:
         """Deleting a project leaves nothing, whether or not its circuit was running."""
@@ -245,36 +363,27 @@ class TestTaskLaunch:
     def test_projects_without_a_circuit_are_untouched(self, podman: FakePodman) -> None:
         """Podman is not even asked."""
         plain = SimpleNamespace(name="plain", circuit=None)
-        assert circuits.task_circuit_args(plain, ["-p", "1:1"]) == []
+        assert circuits.task_circuit_args(plain) == []
         assert config._circuit_overlay(plain) == {}
         assert podman.calls == []
 
-    def test_task_joins(self, podman: FakePodman, project: SimpleNamespace) -> None:
-        """It knows the services by name, and its shield lets their addresses through."""
-        circuits.circuit_up(PROJECT)
-        state = CircuitState.load(PROJECT)
-        assert state is not None
-        assert circuits.task_circuit_args(project, []) == [
-            *("--add-host", f"db:{state.addresses['db']}"),
-            *("--add-host", f"web:{state.addresses['web']}"),
-        ]
-        assert circuit_grants(project) == tuple(state.addresses.values())
-
-    def test_sandbox_gets_the_network(
+    def test_task_joins(
         self, podman: FakePodman, project: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """With a sandbox that knows circuits, its config names this one."""
+        """It knows the services by name, and its sandbox knows the network and who may call."""
+        project.circuit = _recipe(inside=(Rule("web", "tasks", 3000),))
         circuits.circuit_up(PROJECT)
+        db, web = _addresses().values()
+        assert circuits.task_circuit_args(project) == [
+            *("--add-host", f"db:{db}"),
+            *("--add-host", f"web:{web}"),
+        ]
         monkeypatch.setattr(config, "circuits_supported", lambda: True)
-        overlay = config._circuit_overlay(project)
-        assert overlay["circuit_network"] == NETWORK
-        assert overlay["circuit_gateway"].endswith(".1")
-
-    @pytest.mark.parametrize("flag", ["-p", "-p8080:80", "-P", "--publish=8080:80"])
-    def test_published_ports_are_refused(self, project: SimpleNamespace, flag: str) -> None:
-        """The task's shield would drop what comes in."""
-        with pytest.raises(CircuitError, match="publish a port"):
-            circuits.task_circuit_args(project, [flag])
+        assert config._circuit_overlay(project) == {
+            "circuit_network": NETWORK,
+            "circuit_gateway": "10.203.0.1/24",
+            "circuit_inbound": (f"{web}:3000",),
+        }
 
     @pytest.mark.parametrize(
         ("field", "value", "message"),
@@ -292,7 +401,7 @@ class TestTaskLaunch:
         ("name", "value", "message"),
         [
             ("circuits_supported", False, "update terok"),
-            ("get_shield_disable_firewall_no_protection", True, "shield is disabled"),
+            ("get_shield_disable_firewall_no_protection", True, "disabled in config.yml"),
         ],
     )
     def test_installation_that_cannot(
@@ -313,6 +422,13 @@ class TestTaskLaunch:
         with pytest.raises(CircuitError, match="terok circuit up demo"):
             circuits.require_circuit(project)
         circuits.circuit_up(PROJECT)
-        podman.tables.clear()
+        podman.stop(WEB)
         with pytest.raises(CircuitError, match="terok circuit up demo"):
+            circuits.require_circuit(project)
+
+    def test_circuit_that_is_frozen(self, podman: FakePodman, project: SimpleNamespace) -> None:
+        """A task started now would reach nobody."""
+        circuits.circuit_up(PROJECT)
+        circuits.circuit_freeze(PROJECT)
+        with pytest.raises(CircuitError, match="terok circuit thaw demo"):
             circuits.require_circuit(project)

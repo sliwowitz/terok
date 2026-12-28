@@ -449,11 +449,12 @@ depends_on = [
 # Task container runners (CLI, headless, toad, restart)
 # Task container runners — package: container / shield / config / cli /
 # toad / headless / restart submodules behind a re-export __init__.
-# Project circuits — network, firewall and service containers via podman
+# Project circuits — network and shielded service containers via podman
 [[modules]]
 path = "terok.lib.orchestration.circuits"
 layer = "orchestration"
 depends_on = [
+    "terok.lib.integrations.sandbox",
     "terok.lib.core.circuit",
     "terok.lib.core.config",
     "terok.lib.core.projects",
@@ -615,7 +616,7 @@ path = "terok.lib.core.project_model"
 layer = "core"
 depends_on = ["terok.lib.core.circuit"]
 
-# Project circuits — recipe value, remembered state, nftables ruleset
+# Project circuits — recipe value, remembered state
 [[modules]]
 path = "terok.lib.core.circuit"
 layer = "core"

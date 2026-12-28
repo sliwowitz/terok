@@ -23,7 +23,7 @@ from terok_util import config_file_paths, writable_config_path
 
 from ..util.net import PublicHost
 from ..util.yaml import YAMLError, dump as _yaml_dump, load as _yaml_load
-from .circuit import CircuitState
+from .circuit import TASKS, CircuitState
 from .paths import config_root as _config_root_base
 
 # ``ServicesMode`` / ``RawGlobalConfig`` (and pydantic's ``ValidationError``)
@@ -412,7 +412,7 @@ def circuits_supported() -> bool:
     """Whether the installed terok-sandbox can put a task on a project circuit."""
     from terok.lib.integrations.sandbox import SandboxConfig
 
-    return {"circuit_network", "circuit_gateway"} <= SandboxConfig.__dataclass_fields__.keys()
+    return {"circuit_network", "circuit_inbound"} <= SandboxConfig.__dataclass_fields__.keys()
 
 
 def _circuit_overlay(project: ProjectConfig | None) -> dict[str, Any]:
@@ -427,7 +427,11 @@ def _circuit_overlay(project: ProjectConfig | None) -> dict[str, Any]:
     state = CircuitState.load(project.name)
     if state is None:
         return {}
-    return {"circuit_network": state.network, "circuit_gateway": state.gateway}
+    return {
+        "circuit_network": state.network,
+        "circuit_gateway": state.gateway_interface,
+        "circuit_inbound": state.inbound(project.circuit, TASKS),
+    }
 
 
 def make_sandbox_config(project: ProjectConfig | None = None) -> SandboxConfig:

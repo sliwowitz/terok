@@ -1,52 +1,173 @@
 diff --git a/src/terok_sandbox/config.py b/src/terok_sandbox/config.py
-index 7604fca..1075465 100644
+index 7604fca..0a2a505 100644
 --- a/src/terok_sandbox/config.py
 +++ b/src/terok_sandbox/config.py
-@@ -435,6 +435,16 @@ class SandboxConfig:
+@@ -435,6 +435,25 @@ class SandboxConfig:
      without a duration of its own.
      """
  
 +    circuit_network: str = ""
 +    """Podman network a launched container joins; empty gives it a network of its own.
 +
-+    A circuit is a filtered bridge network the orchestrator runs.  The
-+    container keeps its shield, and reaches the host through its sockets only.
++    On a circuit, containers reach each other directly, and each one's shield
++    decides who may connect to it.  The host is reached through sockets only.
 +    """
 +
 +    circuit_gateway: str = ""
-+    """IPv4 address of the circuit's bridge, where its name server answers."""
++    """The circuit's bridge with its prefix, as ``10.203.7.1/24``."""
++
++    circuit_dns: bool = True
++    """Whether a container on a circuit may look up names."""
++
++    circuit_inbound: tuple[str, ...] = ()
++    """Who may connect to a container on a circuit, as ``SOURCE:PORT``.
++
++    A port the container publishes is open to the host without being named here.
++    """
 +
      shield_disabled: bool = False
      """DANGEROUS: when True, the egress firewall is completely disabled.
  
 diff --git a/src/terok_sandbox/integrations/shield.py b/src/terok_sandbox/integrations/shield.py
-index 66cfa86..2ab0e4d 100644
+index 66cfa86..0344840 100644
 --- a/src/terok_sandbox/integrations/shield.py
 +++ b/src/terok_sandbox/integrations/shield.py
-@@ -238,6 +238,9 @@ class ShieldManager:
+@@ -42,7 +42,7 @@ import warnings
+ from datetime import date
+ from functools import cached_property
+ from pathlib import Path
+-from typing import TYPE_CHECKING
++from typing import TYPE_CHECKING, Any
+ 
+ from terok_shield import (
+     AllowResult,
+@@ -238,6 +238,16 @@ class ShieldManager:
                  if p is not None
              )
          )
++        circuit: dict[str, Any] = {}
 +        if resolved.circuit_network:
 +            # Nothing on a circuit leads to the host's loopback.
 +            loopback = ()
++            circuit = {
++                "circuit_network": resolved.circuit_network,
++                "circuit_gateway": resolved.circuit_gateway,
++                "circuit_dns": resolved.circuit_dns,
++                "circuit_inbound": resolved.circuit_inbound,
++            }
          config = ShieldConfig(
              state_dir=self.state_dir,
              mode=ShieldMode.HOOK,
-@@ -248,6 +251,8 @@ class ShieldManager:
+@@ -248,6 +258,7 @@ class ShieldManager:
              runtime=self._runtime,
              dnsmasq_path=resolved.shield_dnsmasq_path,
              bypass_duration=resolved.shield_bypass_duration,
-+            circuit_network=resolved.circuit_network,
-+            circuit_gateway=resolved.circuit_gateway,
++            **circuit,
          )
          return Shield(config)
  
+@@ -366,6 +377,16 @@ class ShieldManager:
+             override=override,
+         )
+ 
++    def set_inbound(self, container: str, entries: tuple[str, ...]) -> ShieldState:
++        """Replace who may connect to a container on a circuit, now and at its next starts.
++
++        See [`Shield.set_inbound`][terok_shield.Shield.set_inbound].  Unlike
++        the launch-time setting, *entries* is the whole list, published ports
++        included as ``host:PORT``.  Always runs, kill-switch or not: a
++        container started before the switch was thrown keeps its rules.
++        """
++        return self.shield.set_inbound(container, entries)
++
+     def up(self, container: str, container_id: str) -> None:
+         """Set shield to deny-all mode for a running container.
+ 
+diff --git a/src/terok_sandbox/podman_args.py b/src/terok_sandbox/podman_args.py
+index 894a4ec..04a8a4f 100644
+--- a/src/terok_sandbox/podman_args.py
++++ b/src/terok_sandbox/podman_args.py
+@@ -159,6 +159,29 @@ def reject_managed_volumes(podman_args: list[str]) -> None:
+         )
+ 
+ 
++def published_ports(podman_args: Sequence[str]) -> tuple[int, ...]:
++    """The container ports that ``-p`` / ``--publish`` flags in *podman_args* publish.
++
++    Raises [`SystemExit`][SystemExit] for a form that names no single TCP
++    port: ``-P``, a range, another protocol.
++    """
++    ports: list[int] = []
++    iterator = iter(podman_args)
++    for arg in iterator:
++        flag, _, spec = arg.partition("=")
++        if arg in {"-p", "--publish"}:
++            spec = next(iterator, "")
++        elif arg.startswith("-p"):
++            spec = arg.removeprefix("-p")
++        elif flag not in {"-P", "--publish", "--publish-all"}:
++            continue
++        port, _, protocol = spec.rpartition(":")[2].partition("/")
++        if not port.isdecimal() or protocol not in {"", "tcp"}:
++            raise SystemExit(f"cannot open {arg!r} on a circuit: publish single TCP ports")
++        ports.append(int(port))
++    return tuple(ports)
++
++
+ def validate_passthrough_args(podman_args: Sequence[str]) -> tuple[str, ...]:
+     """Validate operator-supplied freeform ``podman run`` args.
+ 
 diff --git a/src/terok_sandbox/sandbox.py b/src/terok_sandbox/sandbox.py
-index a833480..cae6136 100644
+index a833480..80bfbec 100644
 --- a/src/terok_sandbox/sandbox.py
 +++ b/src/terok_sandbox/sandbox.py
-@@ -817,6 +817,12 @@ class Sandbox:
+@@ -18,7 +18,7 @@ import subprocess  # nosec B404 - container exec for ready-marker probing - cont
+ import sys
+ import tarfile
+ import warnings
+-from dataclasses import InitVar, dataclass, field
++from dataclasses import InitVar, dataclass, field, replace
+ from pathlib import Path, PurePosixPath
+ from types import MappingProxyType
+ from typing import TYPE_CHECKING
+@@ -33,6 +33,7 @@ from terok_util import (
+ from ._util import warn_user
+ from .config import SandboxConfig
+ from .desktop import DesktopAccess
++from .podman_args import published_ports
+ from .runtime import ContainerRuntime, PodmanRuntime
+ from .runtime.gpu import GpuSelector, check_gpu_error, gpu_run_args
+ from .runtime.podman import (
+@@ -615,6 +616,7 @@ class Sandbox:
+         provider_allow: tuple[str, ...] = (),
+         project_allow: tuple[str, ...] = (),
+         override: tuple[str, ...] = (),
++        published: tuple[int, ...] = (),
+     ) -> list[str]:
+         """Return extra podman args for shield integration.
+ 
+@@ -629,12 +631,19 @@ class Sandbox:
+         *security_deny* / *provider_allow* / *project_allow* / *override* are the
+         orchestrator's generated t20 / t30 / t40 / t10 tiers (see
+         [`RunSpec.security_deny`][terok_sandbox.sandbox.RunSpec.security_deny]).
++
++        *published* are container ports the launch publishes.  They matter on
++        a circuit only, where they reach the container from outside itself.
+         """
+         from .integrations.shield import ShieldManager, ShieldRuntime
+ 
++        cfg = self._cfg
++        if cfg.circuit_network:
++            hosts = tuple(f"host:{port}" for port in published)
++            cfg = replace(cfg, circuit_inbound=(*cfg.circuit_inbound, *hosts))
+         return ShieldManager(
+             task_dir,
+-            self._cfg,
++            cfg,
+             runtime=ShieldRuntime.from_runtime_name(runtime),
+             loopback_ports_override=loopback_ports or None,
+         ).pre_start(
+@@ -817,6 +826,12 @@ class Sandbox:
                  runtime=spec.runtime,
              )
  
@@ -59,60 +180,97 @@ index a833480..cae6136 100644
          if self._cfg.shield_disabled:
              print("\n!! SHIELD DISABLED — egress firewall off (shield_disabled is set) !!\n")
              cmd += unshielded_network_args(self._cfg.gate_port)
+@@ -831,6 +846,9 @@ class Sandbox:
+                     provider_allow=spec.provider_allow,
+                     project_allow=spec.project_allow,
+                     override=spec.override,
++                    published=(
++                        published_ports(spec.extra_args) if self._cfg.circuit_network else ()
++                    ),
+                 )
+             except SystemExit:
+                 raise  # ShieldNeedsSetup; let the caller handle it
 diff --git a/tests/unit/test_sandbox_facade.py b/tests/unit/test_sandbox_facade.py
-index d309642..d08f6bf 100644
+index d309642..e998f4c 100644
 --- a/tests/unit/test_sandbox_facade.py
 +++ b/tests/unit/test_sandbox_facade.py
-@@ -959,6 +959,23 @@ class TestSandbox:
-         mock_unshielded.assert_called_once()
-         mock_shield.assert_not_called()
- 
+@@ -1790,3 +1790,58 @@ class TestClearanceRefresh:
+         with pytest.raises(ValueError, match="unsafe container name"):
+             sandbox.clearance_refresh(name, clearance="off")
+         assert not (tmp_path / "state").exists()
++
++
++_CIRCUIT = {
++    "circuit_network": "terok-circuit-demo",
++    "circuit_gateway": "10.203.7.1/24",
++    "circuit_inbound": ("10.203.7.10:3000",),
++}
++
++
++class TestCircuit:
++    """Launching a container on a circuit."""
++
 +    @pytest.mark.parametrize(
-+        "unfit", [{"shield_disabled": True}, {"services_mode": "tcp"}], ids=["no-shield", "tcp"]
++        "publish",
++        [
++            ("-p", "127.0.0.1:7860:8080"),
++            ("-p7860:8080",),
++            ("--publish", "[::1]:7860:8080/tcp"),
++            ("--publish=8080",),
++        ],
 +    )
-+    def test_a_circuit_needs_the_shield_and_sockets(self, unfit: dict[str, object]) -> None:
-+        """Without both, the container would start beside the circuit; it must not start."""
-+        from terok_sandbox.config import SandboxConfig
++    def test_a_published_port_is_open_to_the_host(
++        self, tmp_path: Path, publish: tuple[str, ...]
++    ) -> None:
++        """The shield hears of it beside the configured entries, and of no loopback port."""
++        cfg = SandboxConfig(
++            state_dir=tmp_path, services_mode="socket", token_broker_port=18731, **_CIRCUIT
++        )
++        with patch("terok_sandbox.integrations.shield.Shield") as shield:
++            shield.return_value.pre_start.return_value = ["--network", "terok-circuit-demo"]
++            cmd = Sandbox(cfg)._build_cmd(_make_spec(extra_args=publish), "run")
++        (config,) = shield.call_args.args
++        assert config.circuit_inbound == ("10.203.7.10:3000", "host:8080")
++        assert config.loopback_ports == ()
++        assert cmd.count("--network") == 1
 +
-+        settings = {
-+            "services_mode": "socket",
-+            "circuit_network": "n",
-+            "circuit_gateway": "10.0.0.1",
-+        }
-+        cfg = SandboxConfig(**{**settings, **unfit})
-+        with patch("subprocess.run") as run, pytest.raises(SystemExit, match="circuit"):
-+            Sandbox(config=cfg).run(_make_spec())
-+        run.assert_not_called()
++    @pytest.mark.parametrize("publish", [("-P",), ("-p", "80-90:80-90"), ("--publish=53:53/udp",)])
++    def test_ports_it_cannot_open_are_refused(
++        self, tmp_path: Path, publish: tuple[str, ...]
++    ) -> None:
++        """They would look published and answer nobody."""
++        cfg = SandboxConfig(state_dir=tmp_path, services_mode="socket", **_CIRCUIT)
++        with pytest.raises(SystemExit, match="single TCP ports"):
++            Sandbox(cfg)._build_cmd(_make_spec(extra_args=publish), "run")
 +
-     @pytest.mark.parametrize("shield_disabled", [False, True])
-     def test_hosts_file_reaches_podman(
-         self, shield_disabled: bool, monkeypatch: pytest.MonkeyPatch
++    @pytest.mark.parametrize(
++        "setting", [{"shield_disabled": True}, {"services_mode": "tcp"}], ids=str
++    )
++    def test_needs_the_shield_and_sockets(self, tmp_path: Path, setting: dict) -> None:
++        """Without them the container would sit unprotected, or cut off from its services."""
++        cfg = SandboxConfig(
++            state_dir=tmp_path, **{"services_mode": "socket", **_CIRCUIT, **setting}
++        )
++        with pytest.raises(SystemExit, match="circuit"):
++            Sandbox(cfg)._build_cmd(_make_spec(), "run")
 diff --git a/tests/unit/test_shield.py b/tests/unit/test_shield.py
-index 0c44f0b..21505ea 100644
+index 0c44f0b..b5f1ef7 100644
 --- a/tests/unit/test_shield.py
 +++ b/tests/unit/test_shield.py
-@@ -83,6 +83,24 @@ def make_mock_shield(
- # ── ShieldManager.shield (the lazy Shield builder) ───────────────────────
+@@ -375,6 +375,16 @@ def test_reload_threads_tiers_into_shield_and_returns_the_posture_kept() -> None
+     )
  
  
-+def test_circuit_reaches_the_shield_without_loopback_ports() -> None:
-+    """On a circuit the shield gets the network, and no host port it could not reach."""
-+    cfg = SandboxConfig(
-+        services_mode="socket",
-+        circuit_network="terok-circuit-demo",
-+        circuit_gateway="10.203.7.1",
-+    )
-+    with (
-+        patch("terok_shield.run.SubprocessRunner", autospec=True),
-+        patch("terok_sandbox.paths.namespace_config_root", return_value=MOCK_CONFIG_ROOT),
-+    ):
-+        config = ShieldManager(MOCK_TASK_DIR, cfg=cfg).shield.config
-+
-+    assert config.circuit_network == cfg.circuit_network
-+    assert config.circuit_gateway == cfg.circuit_gateway
-+    assert config.loopback_ports == ()
++def test_set_inbound_runs_with_the_kill_switch_set() -> None:
++    """A container started before the switch was thrown keeps rules that can be changed."""
++    mock_shield = MagicMock()
++    mock_shield.set_inbound.return_value = ShieldState.UP
++    manager = ShieldManager(MOCK_TASK_DIR, SandboxConfig(shield_disabled=True))
++    with patch.object(ShieldManager, "shield", mock_shield):
++        assert manager.set_inbound("ctr", ("host:80",)) is ShieldState.UP
++    mock_shield.set_inbound.assert_called_once_with("ctr", ("host:80",))
 +
 +
- @pytest.mark.parametrize(
-     ("cfg_kwargs", "expected_profiles", "expected_port", "audit_enabled"),
-     [
+ def test_disabled_reload_refuses_instead_of_passing_for_one_made() -> None:
+     """The kill-switch refuses a reload: an operator's change is never dropped in silence."""
+     mock_shield = MagicMock(spec=Shield)
