@@ -45,8 +45,10 @@ def _roster() -> SimpleNamespace:
             ),
         ],
         auth_providers={
-            "claude": SimpleNamespace(credential_provider="anthropic"),
-            "codex": SimpleNamespace(credential_provider="openai"),
+            "claude": SimpleNamespace(
+                credential_provider="anthropic", host_dir_name="_claude-config"
+            ),
+            "codex": SimpleNamespace(credential_provider="openai", host_dir_name="_codex-config"),
             "openrouter": SimpleNamespace(credential_provider=None),
         },
         agents={
@@ -982,6 +984,33 @@ def test_the_host_lists_an_exposed_login_exactly_when_a_task_finds_one(
     listed = "claude" in authenticated_entries(None)
     assert listed is (_HANDLE_TOKEN in env)
     assert listed is (content == _REAL_LOGIN)
+
+
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_the_google_login_needs_no_handle(
+    capsys: pytest.CaptureFixture[str], logged_in: bool
+) -> None:
+    """Only Antigravity's own CLI uses its login, so the folder is the evidence, not a handle."""
+    from terok_executor.credentials.vendor_files import ANTIGRAVITY_TOKEN_FILE
+
+    from terok.lib.core.config import sandbox_live_mounts_dir
+    from terok.lib.orchestration.environment import build_task_env_and_volumes
+
+    project = _wizard_project().model_copy(update={"default_agent": "antigravity"})
+    if logged_in:
+        login = sandbox_live_mounts_dir() / "_antigravity-config" / ANTIGRAVITY_TOKEN_FILE
+        login.parent.mkdir(parents=True)
+        login.write_text('{"token": {"access_token": "real", "refresh_token": "renew"}}')
+    with (
+        patch("terok.lib.core.config.get_vault_bypass", return_value=False),
+        patch("terok.lib.core.config.is_antigravity_login_exposed", return_value=True),
+    ):
+        env, *_ = build_task_env_and_volumes(project, "abc12")
+
+    assert not [name for name in env if name.startswith("TEROK_PROVIDER_GOOGLE_")]
+    err = capsys.readouterr().err
+    assert ("finds no login for antigravity" in err) is not logged_in
+    assert "reads no login" not in err
 
 
 @pytest.mark.usefixtures("exposed_claude")

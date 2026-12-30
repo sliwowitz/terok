@@ -823,7 +823,7 @@ terok auth
 **Selecting a project does not necessarily mean a private login.** With
 `--project`, Terok asks before a login can replace a host-wide credential.
 The default answer is **No**. The launch flag `--yes` does not grant consent.
-Exposed Claude and Codex OAuth logins follow the project's folders. A private
+Exposed Antigravity, Claude and Codex logins follow the project's folders. A private
 login needs no shared-write confirmation. API keys still use the configured
 vault, even when OAuth exposure is enabled.
 
@@ -1073,7 +1073,8 @@ git in the task workspace on the host or copy task-generated diffs to the clipbo
 Run any supported agent headlessly in a container — no interactive session needed.
 Useful for CI/CD pipelines, batch tasks, or scripted workflows.
 
-Use `--agent` with `claude`, `codex`, `copilot`, `opencode`, `pi`, or `vibe`.
+Use `--agent` with `antigravity`, `claude`, `codex`, `copilot`, `opencode`,
+`pi`, or `vibe`.
 Use `--provider` to select an LLM endpoint provider such as `blablador`,
 `kisski`, or `openrouter`. OpenCode and Pi support compatible LLM endpoint
 providers.
@@ -1122,11 +1123,11 @@ default_agent: claude
 
 ### Agent Feature Matrix
 
-| Feature | claude | codex | copilot | opencode | pi | vibe |
-|---------|--------|-------|---------|----------|----|------|
-| `--model` | Yes | Yes | Yes | Yes | Yes | Yes (maps to `--agent`) |
-| Session resume | Yes | No | No | Yes | Yes | Yes |
-| Structured log output | Yes | No | No | No | No | No |
+| Feature | antigravity | claude | codex | copilot | opencode | pi | vibe |
+|---------|-------------|--------|-------|---------|----------|----|------|
+| `--model` | Yes | Yes | Yes | Yes | Yes | Yes | Yes (maps to `--agent`) |
+| Session resume | No | Yes | No | No | Yes | Yes | Yes |
+| Structured log output | No | Yes | No | No | No | No | No |
 
 The selected harness determines the available capabilities for an LLM endpoint
 provider.

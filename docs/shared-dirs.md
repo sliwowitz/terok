@@ -75,7 +75,7 @@ host-wide ones.  Copy what the project needs: `terok agents dir claude --project
 is. Vault logins still work. For a separate vault login too, choose `project`
 and authenticate with `terok auth <provider> --project <name>`.
 
-An exposed login (`agent.<name>.expose_oauth_token`, for Claude and Codex) is a
+An exposed login (`agent.<name>.expose_oauth_token`, for Antigravity, Claude and Codex) is a
 file in the agent directories, not in the vault.  The agent reads and renews it
 there, and the firewall allows the provider's hosts for it.  The agent starts
 in a task whose directories hold no login yet, and asks for one itself.
@@ -164,7 +164,7 @@ real credential — the actual secret never enters any container.
 |-------------|------------|-------|
 | API key (all providers) | Per-task | Each task gets a unique phantom token.  Tokens are not auto-revoked at task end — use `terok task revoke-credentials`. |
 | OAuth (Claude, Codex, etc.) | Per-task | Same per-task lifecycle as API keys.  Claude and Codex read the token from their login file: each task mounts its own read-only copy. |
-| Exposed OAuth (Claude, Codex) | None | The task holds the real login; the vault takes no part.  See [above](#shared-agent-configuration-directories). |
+| Exposed OAuth (Antigravity, Claude, Codex) | None | The task holds the real login; the vault takes no part.  See [above](#shared-agent-configuration-directories). |
 
 Claude Code determines the subscription plan display ("Claude Max",
 "Claude Pro", etc.) by reading `~/.claude/.credentials.json`.  If the token

@@ -500,8 +500,10 @@ def _warn_unready_default_agent(
 
     An agent on an exposed login is the exception.  Its login is a file in
     its own folders, the firewall leaves the provider's hosts open to the
-    task, and the wrapper starts the agent without a handle.  The warning
-    then says what the launch knows of that login
+    task, and the wrapper starts the agent without a handle.  With a login in
+    those folders there is nothing to warn about, also when no handle stands for
+    it because only the vendor's own CLI uses it (Antigravity).  Without one, the
+    warning says what the launch knows of that login
     ([`_exposed_login_hint`][terok.lib.orchestration.environment._exposed_login_hint]).
     """
     from ..util.ansi import supports_color, yellow
@@ -527,6 +529,8 @@ def _warn_unready_default_agent(
     if not host_wide:
         command += f" --project {project.name}"
     if not selected_provider and agent in exposed_credential_providers():
+        if agent in exposed_logins(project_mounts_dir(project), roster):
+            return
         lines = _exposed_login_hint(project, roster, agent, command, host_wide=host_wide)
         print(yellow("\n".join(lines), supports_color()), file=sys.stderr)
         return

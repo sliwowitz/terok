@@ -403,8 +403,8 @@ class TestTaskRunHeadless:
             )
             assert wrapper.is_file()
             content = wrapper.read_text()
-            assert "claude()" in content
-            assert "--dangerously-skip-permissions" not in content
+            claude = content.split("claude() {", 1)[1].split("\n}\n", 1)[0]
+            assert "--dangerously-skip-permissions" not in claude
 
     def test_headless_writes_session_hook_settings(self) -> None:
         """task_run_headless writes shared Claude settings with SessionStart hook."""

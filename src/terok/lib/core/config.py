@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2025 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 """Global configuration, directory helpers, and image path resolution."""
@@ -976,9 +977,8 @@ def get_antigravity_expose_oauth_token() -> bool:
 
     When True (and experimental is enabled), the real Google login is copied
     into the shared mount and Antigravity CLI renews it itself.  There is no
-    ``allow_oauth`` counterpart: Google's Antigravity terms prohibit using its
-    OAuth tokens in third-party software outside the official runtime, so the
-    login is never routed through the vault.  A Gemini API key is.
+    ``allow_oauth`` counterpart: the login is never routed through the vault.
+    A Gemini API key is.
 
     Global config (config.yml)::
 

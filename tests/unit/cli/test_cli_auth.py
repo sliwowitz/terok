@@ -105,6 +105,7 @@ def test_resolve_auth_provider_maps_provider_to_agent() -> None:
 
     assert auth_provider_aliases() == {
         "anthropic": "claude",
+        "google": "antigravity",
         "openai": "codex",
         "mistral": "vibe",
     }
