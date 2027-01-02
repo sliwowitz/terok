@@ -230,7 +230,7 @@ def _current_shield_tiers(project: ProjectConfig) -> dict[str, tuple[str, ...]]:
     )
     project_allow, override = _compose_shield_tiers(project)
     return {
-        "security_deny": egress.deny_to_vault,
+        "relay_only": egress.deny_to_vault,
         "provider_allow": _shipped_allow(project, egress),
         "project_allow": project_allow,
         "override": override,

@@ -91,7 +91,8 @@ def test_reload_hands_shield_the_tiers_a_restart_would_and_returns_the_posture()
 
     call = task.sandbox.shield_reload.call_args
     assert call.args == (_CONTAINER, task.task_dir)
-    assert call.kwargs["security_deny"] == (_VAULT_HOST,)
+    assert call.kwargs["relay_only"] == (_VAULT_HOST,)
+    assert "security_deny" not in call.kwargs
     assert call.kwargs["provider_allow"] == (_ROSTER_HOST, *EGRESS_SETS["python"])
     assert call.kwargs["project_allow"] == (_GIT_HOST, _LAN_ENTRY)
     assert call.kwargs["override"] == (_VAULT_HOST,)

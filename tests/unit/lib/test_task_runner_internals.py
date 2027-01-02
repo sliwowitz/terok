@@ -873,7 +873,7 @@ class TestRefreshShieldTiers:
             "ctr",
             tmp_path,
             runtime="crun",
-            security_deny=("api.anthropic.com",),
+            relay_only=("api.anthropic.com",),
             provider_allow=("telemetry.example",),
             project_allow=("github.com",),
             override=(),
