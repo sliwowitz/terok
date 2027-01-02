@@ -10,13 +10,14 @@ I/O boundary and the [`query`][terok.lib.orchestration.tasks.query] read models.
 import json
 import os
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from terok_util import ensure_dir, sanitize_tty
 
-from terok.lib.integrations.executor import AgentRunner
+from terok.lib.integrations.executor import AgentRunner, HostBindings
 from terok.lib.integrations.sandbox import Sandbox, container_diagnostics, remove_container_state
 
 from ...core import runtime as _rt
@@ -76,7 +77,13 @@ def _write_task_readme(task_dir: Path) -> None:
     )
 
 
-def _task_new(project: ProjectConfig, *, name: str | None = None) -> str:
+def _task_new(
+    project: ProjectConfig,
+    *,
+    name: str | None = None,
+    workspace: Path | str | None = None,
+    volumes: Sequence[str] = (),
+) -> str:
     """Create a new task with a fresh workspace.  Returns the task ID."""
     if name is not None:
         task_name = sanitize_task_name(name)
@@ -87,6 +94,15 @@ def _task_new(project: ProjectConfig, *, name: str | None = None) -> str:
             raise SystemExit(f"Invalid task name: {err}")
     else:
         task_name = generate_task_name(project.name)
+    # Resolve once: later project edits must not retarget an existing task.
+    defaults = HostBindings.resolve(
+        project.workspace if workspace is None else None, project.volumes, base_dir=project.root
+    )
+    overrides = HostBindings.resolve(workspace, volumes)
+    bindings = HostBindings(
+        overrides.workspace or defaults.workspace, defaults.volumes + overrides.volumes
+    )
+    bindings.validate()
     tasks_root = project.tasks_root
     ensure_dir(tasks_root)
     meta_dir = tasks_meta_dir(project.name)
@@ -99,7 +115,8 @@ def _task_new(project: ProjectConfig, *, name: str | None = None) -> str:
     ws = tasks_root / next_id
     ws.mkdir(mode=0o700)
     (ws / WORKSPACE_DANGEROUS_DIRNAME).mkdir(mode=0o700)
-    (ws / WORKSPACE_SEED_PENDING).touch(exist_ok=False)
+    if bindings.workspace is None:
+        (ws / WORKSPACE_SEED_PENDING).touch(exist_ok=False)
     _write_task_readme(ws)
 
     meta = {
@@ -108,6 +125,7 @@ def _task_new(project: ProjectConfig, *, name: str | None = None) -> str:
         "name": task_name,
         "mode": None,
         "workspace": str(ws),
+        "launch_bindings": bindings.metadata(),
         "web_port": None,
         "created_at": datetime.now(tz=UTC).isoformat(),
     }
@@ -116,7 +134,13 @@ def _task_new(project: ProjectConfig, *, name: str | None = None) -> str:
     return next_id
 
 
-def task_new(project_name: str, *, name: str | None = None) -> str:
+def task_new(
+    project_name: str,
+    *,
+    name: str | None = None,
+    workspace: Path | str | None = None,
+    volumes: Sequence[str] = (),
+) -> str:
     """Create a new task with a fresh workspace for a project.
 
     Args:
@@ -126,10 +150,14 @@ def task_new(project_name: str, *, name: str | None = None) -> str:
             If ``None``, a random slug-style name is generated via
             [`generate_task_name`][terok.lib.orchestration.tasks.generate_task_name].
 
+    ``workspace`` overrides the project default; ``volumes`` append to project
+    binds. All explicit bindings remain live, including in sealed mode. The
+    task owns only its managed task tree, never these source paths.
+
     A one-shot seed grant beside the empty workspace authorizes the first
     checkout. Nothing inside the workspace can grant initialization.
     """
-    return _task_new(load_project(project_name), name=name)
+    return _task_new(load_project(project_name), name=name, workspace=workspace, volumes=volumes)
 
 
 def _task_rename(project: ProjectConfig, task_id: str, new_name: str) -> None:

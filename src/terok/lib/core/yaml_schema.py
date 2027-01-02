@@ -517,6 +517,15 @@ class RawCredentialsSection(BaseModel):
 class RawProjectRunSection(RawRunSection):
     """Project launch settings, including an explicit desktop-access grant."""
 
+    workspace: str | None = Field(
+        default=None,
+        description="Existing host workspace used as-is; relative paths resolve from the project directory",
+    )
+    volumes: list[str] = Field(
+        default_factory=list,
+        description="Live host binds HOST:CONTAINER[:ro,rw,z,Z]; relative sources resolve from the project directory",
+    )
+
     wayland: WaylandMode = Field(
         default=WaylandMode.NONE,
         description=(

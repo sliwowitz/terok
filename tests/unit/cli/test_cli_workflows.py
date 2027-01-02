@@ -377,7 +377,7 @@ class TestTaskRunInteractive:
         ):
             run_main(argv)
         project_name, expected_task_id, kwargs = expected_call
-        mock_new.assert_called_once_with(project_name, name=None)
+        mock_new.assert_called_once_with(project_name, name=None, workspace=None, volumes=())
         mock_runner.assert_called_once_with(project_name, expected_task_id, **kwargs)
         # --no-attach must suppress the login exec in every interactive mode.
         mock_task_login.assert_not_called()

@@ -93,6 +93,10 @@ class ProjectConfig(BaseModel):
     logins, in the vault DB under set ``<name>`` instead of ``"default"``
     (``project``).  Computed via ``credential_set`` and
     ``project_mounts_dir`` on this class."""
+    workspace: str | None = None
+    """Default operator workspace from ``run.workspace``, resolved at task creation."""
+    volumes: tuple[str, ...] = ()
+    """Default operator binds from ``run.volumes``, snapshotted for each new task."""
     shutdown_timeout: int = 10
     memory: str | None = None
     """Podman ``--memory`` value from ``run.memory`` in project.yml."""

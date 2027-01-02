@@ -166,7 +166,9 @@ def test_task_allocation_refuses_leftover_workspace_links(tmp_path, link):
 
     from terok.lib.orchestration.tasks import lifecycle
 
-    project = SimpleNamespace(name="project", tasks_root=tmp_path / "tasks")
+    project = SimpleNamespace(
+        name="project", tasks_root=tmp_path / "tasks", root=tmp_path, workspace=None, volumes=()
+    )
     task = project.tasks_root / "collision"
     task.mkdir(parents=True)
     victim = tmp_path / "victim"

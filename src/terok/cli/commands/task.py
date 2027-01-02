@@ -168,6 +168,13 @@ def register(
         default=None,
         help="Agent prompt — required when --mode=headless, ignored otherwise",
     )
+    t_run.add_argument("--workspace", help="Existing host directory to use as-is at /workspace")
+    t_run.add_argument(
+        "--volume",
+        action="append",
+        default=[],
+        help="Live host bind HOST:CONTAINER[:ro,rw,z,Z] (repeatable)",
+    )
     t_run.add_argument("--name", help="Human-readable task name (slug-style, e.g. fix-auth-bug)")
     _add_restriction_flags(t_run)
     t_run.add_argument(
@@ -244,6 +251,14 @@ def register(
         _add_project_arg(t_new)
         t_new.add_argument(
             "--name", help="Human-readable task name (slug-style, e.g. fix-auth-bug)"
+        )
+
+        t_new.add_argument("--workspace", help="Existing host directory to use as-is at /workspace")
+        t_new.add_argument(
+            "--volume",
+            action="append",
+            default=[],
+            help="Live host bind HOST:CONTAINER[:ro,rw,z,Z] (repeatable)",
         )
 
         # ``task attach`` runs an existing task in CLI or Toad mode.
@@ -493,7 +508,12 @@ def _cmd_task_run_interactive(args: argparse.Namespace, *, runner: Any, attach: 
     """
     pid = args.project_name
     _ensure_project_image(pid)
-    tid = task_new(pid, name=getattr(args, "name", None))
+    tid = task_new(
+        pid,
+        name=getattr(args, "name", None),
+        workspace=getattr(args, "workspace", None),
+        volumes=tuple(getattr(args, "volume", ())),
+    )
     with tee_output("run", project=pid, task_id=tid):
         runner(
             pid,
@@ -531,6 +551,8 @@ def _cmd_task_run_headless(args: argparse.Namespace) -> None:
                 timeout=getattr(args, "timeout", None),
                 follow=not getattr(args, "no_follow", False),
                 name=getattr(args, "name", None),
+                workspace=getattr(args, "workspace", None),
+                volumes=tuple(getattr(args, "volume", ())),
                 agent=getattr(args, "agent", None),
                 provider=getattr(args, "provider", None),
                 instructions=instructions_text,
@@ -709,7 +731,12 @@ def _dispatch_task_sub(args: argparse.Namespace) -> bool:
 
     # ``task new`` (terokctl scripting surface) — same: no task_id yet.
     if args.task_cmd == "new":
-        task_new(args.project_name, name=getattr(args, "name", None))
+        task_new(
+            args.project_name,
+            name=getattr(args, "name", None),
+            workspace=getattr(args, "workspace", None),
+            volumes=tuple(getattr(args, "volume", ())),
+        )
         return True
 
     pid = args.project_name

@@ -31,7 +31,7 @@ _ROUTES = [
         "new",
         {"name": "fresh"},
         "task_new",
-        mock.call(_PROJ, name="fresh"),
+        mock.call(_PROJ, name="fresh", workspace=None, volumes=()),
     ),
     ("delete", {}, "task_delete", mock.call(_PROJ, _TID)),
     ("stop", {"timeout": 9}, "task_stop", mock.call(_PROJ, _TID, timeout=9)),
@@ -63,7 +63,7 @@ def test_new_skips_task_id_resolution() -> None:
         mock.patch.object(task_mod, "task_new") as new,
     ):
         assert task_mod._dispatch_task_sub(args) is True
-    new.assert_called_once_with(_PROJ, name=None)
+    new.assert_called_once_with(_PROJ, name=None, workspace=None, volumes=())
     resolve.assert_not_called()
 
 
@@ -219,3 +219,34 @@ class TestMute:
         for cmd in ("mute", "unmute"):
             args = root.parse_args(["task", cmd, _PROJ, _TID])
             assert (args.task_cmd, args.project_name, args.task_id) == (cmd, _PROJ, _TID)
+
+
+@pytest.mark.parametrize("mode", ["cli", "toad"])
+def test_task_run_forwards_operator_bindings(tmp_path, mode: str) -> None:
+    """Both interactive task modes save workspace and extra binds at creation."""
+    root = argparse.ArgumentParser()
+    task_mod.register(root.add_subparsers(dest="cmd", required=True))
+    volume = f"{tmp_path}:/reference:ro"
+    args = root.parse_args(
+        [
+            "task",
+            "run",
+            _PROJ,
+            "--mode",
+            mode,
+            "--workspace",
+            str(tmp_path),
+            "--volume",
+            volume,
+            "--no-attach",
+        ]
+    )
+    with (
+        mock.patch.object(task_mod, "_setup_verdict_or_exit"),
+        mock.patch.object(task_mod, "_ensure_project_image"),
+        mock.patch.object(task_mod, "task_new", return_value=_TID) as new,
+        mock.patch.object(task_mod, "task_run_cli"),
+        mock.patch.object(task_mod, "task_run_toad"),
+    ):
+        task_mod._cmd_task_run(args)
+    new.assert_called_once_with(_PROJ, name=None, workspace=str(tmp_path), volumes=(volume,))

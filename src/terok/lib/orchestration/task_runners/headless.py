@@ -78,6 +78,8 @@ class HeadlessRunRequest:
     timeout: int | None = None
     follow: bool = True
     name: str | None = None
+    workspace: str | None = None
+    volumes: tuple[str, ...] = ()
     agent: str | None = None
     """Agent to run (``claude``, ``codex``, …); ``None`` → project/global default."""
     provider: str | None = None
@@ -221,7 +223,12 @@ def task_run_headless(request: HeadlessRunRequest) -> str:
 
     # Reject incompatible images before allocating a task or writing shared config.
     image_id, roster = _preflight_launch_image(project, _rt.resolve_runtime(project))
-    task_id = task_new(request.project_name, name=request.name)
+    task_id = task_new(
+        request.project_name,
+        name=request.name,
+        workspace=request.workspace,
+        volumes=request.volumes,
+    )
 
     # Prepare agent-config dir with wrapper, prompt.txt, instructions.md
     task_dir = project.tasks_root / str(task_id)

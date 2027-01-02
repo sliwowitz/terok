@@ -21,6 +21,47 @@ Tasks can mount host directories for the workspace, project files, and shared ag
 > the **git gate** — a host-controlled bare repo where agents push their
 > changes for human review before promotion to upstream.
 
+## Operator-owned workspace and additional binds
+
+```bash
+terok task run myproj --workspace "$PWD" \
+  --volume "$HOME/reference:/reference:ro" \
+  --volume "$HOME/build-cache:/workspace/build:rw"
+```
+
+The workspace is an **existing** host directory, used as-is at `/workspace`.
+Project Git settings do not authorize cloning into it or changing its remotes.
+The task keeps its own metadata and configuration tree separately; deleting the
+task never deletes these operator-selected sources.
+
+Trusted project defaults use the same syntax:
+
+```yaml
+run:
+  workspace: ~/checkouts/myproj
+  volumes:
+    - ~/reference:/reference:ro
+    - ./cache:/workspace/build:rw
+```
+
+Relative project sources resolve from the project directory; CLI sources
+resolve from the calling directory. `--workspace` replaces the project default;
+CLI `--volume` options append to `run.volumes`. A project-wide workspace shares
+**one checkout** across tasks. Omit it for independent managed workspaces.
+
+Paths are resolved and saved at task creation. Restart/recreation keeps that
+selection even if project defaults change; a missing source is an error, not
+permission to create an empty replacement. Additional binds support files and
+directories. Duplicate guest destinations (including a second `/workspace`) and
+mounts hiding managed runtime or agent channels are rejected. Nested mounts are
+supported and mounted parent-first.
+
+**Explicit binds remain live even for sealed tasks**, and each is reported with
+its read-only/read-write access. Other sealed storage remains copied. There is
+no automatic SELinux relabel: append `z` or `Z` only when intended, because a
+relabel changes host metadata even on a read-only bind. Example:
+`~/reference:/reference:ro,z`.
+
 ## Project share
 
 The CLI and TUI new-project wizards enable **Share a writable folder across

@@ -813,13 +813,33 @@ class TaskEnvironment:
         cfg = make_sandbox_config(project)
         use_socket = project.services_mode == "socket"
 
+        from terok.lib.integrations.executor import HostBindings
+
+        from .tasks import read_task_meta, tasks_meta_dir
+
+        meta = read_task_meta(tasks_meta_dir(project.name), task_id) or {}
+        bindings = HostBindings.restore(meta.get("launch_bindings", {}))
+        if project.is_sealed:
+            for volume in bindings.apply(()):
+                access = "read-only" if volume.read_only else "read-write"
+                print(
+                    f"Warning: sealed task has an explicit live {access} host bind: "
+                    f"{volume.host_path} -> {volume.container_path}",
+                    file=sys.stderr,
+                )
+
         # Pre-resolve gate server URLs → CODE_REPO / CLONE_FROM / GIT_BRANCH,
         # plus any security-mode volumes (the gate socket sub-mount).
-        sec_env, sec_volumes = _security_mode_env_and_volumes(
-            project,
-            cfg,
-            lambda: _task_gate_token(project.name, task_id),
-            use_socket=use_socket,
+        # An operator workspace is used as-is, never initialized from project Git settings.
+        sec_env, sec_volumes = (
+            ({}, [])
+            if bindings.workspace is not None
+            else _security_mode_env_and_volumes(
+                project,
+                cfg,
+                lambda: _task_gate_token(project.name, task_id),
+                use_socket=use_socket,
+            )
         )
 
         # Pre-resolve git identity using terok's authorship logic so the
@@ -860,7 +880,9 @@ class TaskEnvironment:
                 provider=self.provider_override or project.default_provider,
                 agent_config_dir=self.agent_config_dir or task_dir / "agent-config",
                 workspace_host_path=repo_dir,
-                initial_clone=_needs_initial_clone(
+                host_bindings=bindings,
+                initial_clone=bindings.workspace is None
+                and _needs_initial_clone(
                     repo_dir, project.name, sec_env.get("CODE_REPO"), sec_env.get("GIT_BRANCH")
                 ),
                 code_repo=sec_env.get("CODE_REPO"),

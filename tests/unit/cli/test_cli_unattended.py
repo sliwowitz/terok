@@ -229,7 +229,7 @@ def test_run_interactive_mode_creates_and_runs(mode: str, runner_target: str) ->
         # in the harness; toad mode never attaches.
         run_cli("task", "run", "myproj", "--mode", mode, "--no-attach")
 
-    mock_new.assert_called_once_with("myproj", name=None)
+    mock_new.assert_called_once_with("myproj", name=None, workspace=None, volumes=())
     mock_runner.assert_called_once_with("myproj", "42", unrestricted=None, debug=False)
     mock_login.assert_not_called()
 

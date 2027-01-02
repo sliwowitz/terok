@@ -337,6 +337,8 @@ def _build_project_config(
         default_shell=raw.default_shell or get_global_default_shell(),
         credentials_scope=raw.credentials.scope,
         agent_config=agent_cfg,
+        workspace=raw.run.workspace,
+        volumes=tuple(raw.run.volumes),
         shutdown_timeout=raw.run.shutdown_timeout,
         memory=raw.run.memory,
         shm_size=raw.run.shm_size or get_global_shm_size(),
