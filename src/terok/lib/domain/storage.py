@@ -375,7 +375,9 @@ def _measure_task(task_dir: Path, containers: list[Container]) -> tuple[TaskStor
 
 def _credential_mount_bytes(project: ProjectConfig) -> int:
     """Bill private agent folders to their project, shared ones only globally."""
-    if project.credentials_scope == "shared":
+    if project.profile_scope in {"task", "global"} or (
+        project.profile_scope != "project" and project.credentials_scope == "shared"
+    ):
         return 0
     return sum(
         mount.bytes for mount in SharedMountStorageInfo.measure_all(project.project_mounts_dir)

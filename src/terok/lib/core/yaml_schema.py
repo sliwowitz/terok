@@ -46,7 +46,12 @@ from pydantic import (
 
 from terok.lib.core.project_model import validate_branch_name
 from terok.lib.integrations.clearance import RawClearanceSection
-from terok.lib.integrations.executor import ExecutorConfigView, RawImageSection
+from terok.lib.integrations.executor import (
+    ExecutorConfigView,
+    RawImageSection,
+    RawProfilesSection,
+    RawSkillsSection,
+)
 from terok.lib.integrations.sandbox import (
     ClearanceMode,
     RawRunSection,
@@ -584,6 +589,8 @@ class RawProjectYaml(BaseModel):
     shield: RawShieldProjectSection = Field(default_factory=RawShieldProjectSection)
     services: RawServicesProjectSection = Field(default_factory=RawServicesProjectSection)
     image: RawProjectImageSection = Field(default_factory=RawProjectImageSection)
+    profiles: RawProfilesSection = Field(default_factory=RawProfilesSection)
+    skills: RawSkillsSection = Field(default_factory=RawSkillsSection)
     credentials: RawCredentialsSection = Field(default_factory=RawCredentialsSection)
     default_agent: str | None = Field(default=None, description=_DEFAULT_AGENT_DESCRIPTION)
     default_provider: str | None = Field(default=None, description=_DEFAULT_PROVIDER_DESCRIPTION)

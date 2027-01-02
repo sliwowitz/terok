@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
+from terok.lib.integrations.executor import RawSkillsSection
 from terok.lib.integrations.sandbox import WaylandMode
 
 
@@ -88,11 +89,9 @@ class ProjectConfig(BaseModel):
     default_shell: str | None = None
     agent_config: dict[str, Any] = Field(default_factory=dict)
     credentials_scope: Literal["shared", "shared-login", "project"] = "shared"
-    """What the project keeps to itself: nothing (``shared``), its agent
-    folders under ``<root>/mounts`` (``shared-login``), or these and its
-    logins, in the vault DB under set ``<name>`` instead of ``"default"``
-    (``project``).  Computed via ``credential_set`` and
-    ``project_mounts_dir`` on this class."""
+    """Vault routing and the default profile scope when not explicitly configured.
+    Only ``project`` uses a private vault set. Both ``shared-login`` and
+    ``project`` default to project-private profiles."""
     workspace: str | None = None
     """Default operator workspace from ``run.workspace``, resolved at task creation."""
     volumes: tuple[str, ...] = ()
@@ -224,6 +223,9 @@ class ProjectConfig(BaseModel):
     """
     image_user: str | dict[str, Any] | None = None
     """Image account declaration from ``image.user``; unset uses the Kit workload default."""
+    profile_scope: Literal["global", "project", "task"] | None = None
+    """Unset preserves the existing agent directory chosen by credentials.scope."""
+    skills: RawSkillsSection = Field(default_factory=RawSkillsSection)
     agents: str = "all"
     """Comma-separated roster entries to install in L1 (or ``"all"``)."""
     snippet_inline: str | None = None
@@ -276,8 +278,7 @@ class ProjectConfig(BaseModel):
     def project_mounts_dir(self) -> Path:
         """Per-project agent-config mount tree (``_claude-config/`` etc.).
 
-        Not consulted when ``credentials_scope`` is ``"shared"``.  That
-        case is resolved separately via
+        Global profiles are resolved separately via
         [`sandbox_live_mounts_dir`][terok.lib.core.config.sandbox_live_mounts_dir]
         — keeping the global path off the value object avoids a domain →
         config import cycle.

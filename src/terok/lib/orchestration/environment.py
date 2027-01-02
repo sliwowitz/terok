@@ -56,17 +56,23 @@ is always ``http://localhost:9418/<repo>``.
 
 
 def project_mounts_dir(project: ProjectConfig) -> Path:
-    """Return the effective agent-config mount tree for *project*.
-
-    ``credentials_scope: shared`` means the host-wide
-    [`sandbox_live_mounts_dir`][terok.lib.core.config.sandbox_live_mounts_dir];
-    any other scope a private subtree under the project's root.  Pure
-    orchestration helper so the value object stays free of the global
-    config dependency.
-    """
-    if project.credentials_scope == "shared":
+    """Choose a shared profile root without falling back from an isolated profile."""
+    if project.profile_scope == "task":
+        raise ValueError(
+            f"{project.name}: profiles.scope is task; select a task's profiles directory."
+        )
+    if project.profile_scope == "global" or (
+        project.profile_scope != "project" and project.credentials_scope == "shared"
+    ):
         return sandbox_live_mounts_dir()
     return project.project_mounts_dir
+
+
+def task_profiles_dir(project: ProjectConfig, task_id: str) -> Path:
+    """Use one backing directory for profile preparation and launch."""
+    if project.profile_scope == "task":
+        return project.tasks_root / str(task_id) / "profiles"
+    return project_mounts_dir(project)
 
 
 def exposed_logins(mounts_dir: Path, roster: AgentRoster | None = None) -> frozenset[str]:
@@ -82,7 +88,9 @@ def exposed_logins(mounts_dir: Path, roster: AgentRoster | None = None) -> froze
     return held_logins(roster or AgentRoster.shared(), mounts_dir, exposed)
 
 
-def _check_project_credentials_present(project: ProjectConfig, roster: AgentRoster) -> None:
+def _check_project_credentials_present(
+    project: ProjectConfig, roster: AgentRoster, *, profiles: Path | None = None
+) -> None:
     """Fail fast when a project-scope project has an empty vault row.
 
     The shared-scope flow tolerates a missing credential at launch: the
@@ -108,12 +116,19 @@ def _check_project_credentials_present(project: ProjectConfig, roster: AgentRost
 
     from terok.lib.integrations.executor import list_authenticated_agents
 
+    agent = project.default_agent or "claude"
+    if (
+        project.profile_scope == "task"
+        and not project.default_provider
+        and agent in exposed_credential_providers()
+    ):
+        # A first login is possible only inside this task's own folders.
+        return
     if list_authenticated_agents(scope=project.credential_set) or _exposed_login_files(
-        project_mounts_dir(project), roster
+        profiles or project_mounts_dir(project), roster
     ):
         return
 
-    agent = project.default_agent or "claude"
     raise SystemExit(
         f"Project '{project.name}' is configured for per-project credentials "
         f"(credentials.scope: project) but its vault bucket is empty.\n"
@@ -532,10 +547,19 @@ def _warn_unready_default_agent(
         return
     command = f"terok auth {_auth_entry_for(roster, agent, provider)}"
     host_wide = project.credentials_scope == "shared"
-    # With a shared login too: an exposed one is a file in the project's own folders.
+    exposed = not selected_provider and agent in exposed_credential_providers()
+    if exposed:
+        if project.profile_scope == "task":
+            print(
+                f"Warning: {agent} has no login in this task's private profile. "
+                "Sign in inside the task or use a vaulted API key.",
+                file=sys.stderr,
+            )
+            return
+        host_wide = project_mounts_dir(project) == sandbox_live_mounts_dir()
     if not host_wide:
         command += f" --project {project.name}"
-    if not selected_provider and agent in exposed_credential_providers():
+    if exposed:
         lines = _exposed_login_hint(project, roster, agent, command, host_wide=host_wide)
         print(yellow("\n".join(lines), supports_color()), file=sys.stderr)
         return
@@ -643,7 +667,9 @@ _approved_leaks: dict[Path, frozenset[tuple[str, Path]]] = {}
 """The leaked credential files the operator has accepted in this process, by mount tree."""
 
 
-def confirm_leaked_credentials(project: ProjectConfig, roster: AgentRoster) -> None:
+def confirm_leaked_credentials(
+    project: ProjectConfig, roster: AgentRoster, task_id: str | None = None
+) -> None:
     """Preflight for a launch that first destroys something: ask about leaked credentials now.
 
     The launch checks again on its own path.  An approval given here
@@ -651,12 +677,14 @@ def confirm_leaked_credentials(project: ProjectConfig, roster: AgentRoster) -> N
     found since. Stop before teardown if either the folders or the vault
     changed: private folders can use either a shared or a private vault.
     """
-    mounts_dir = project_mounts_dir(project)
+    mounts_dir = task_profiles_dir(project, task_id) if task_id else project_mounts_dir(project)
     _confirm_leaked_credentials(mounts_dir, roster)
     current = load_project(project.name)
     if (
         current.credentials_scope != project.credentials_scope
-        or project_mounts_dir(current) != mounts_dir
+        or current.profile_scope != project.profile_scope
+        or (task_profiles_dir(current, task_id) if task_id else project_mounts_dir(current))
+        != mounts_dir
     ):
         raise SystemExit(
             f"Project {project.name} changed its credential mount or vault while the launch "
@@ -810,7 +838,7 @@ class TaskEnvironment:
         """
         project = self.project
         task_id = self.task_id
-        mounts_dir = project_mounts_dir(project)
+        mounts_dir = task_profiles_dir(project, task_id)
 
         task_dir = project.tasks_root / str(task_id)
         task_dir.mkdir(parents=True, exist_ok=True)
@@ -873,7 +901,7 @@ class TaskEnvironment:
         roster = self.roster or AgentRoster.load()
         vault_bypass = get_vault_bypass()
         if not vault_bypass:
-            _check_project_credentials_present(project, roster)
+            _check_project_credentials_present(project, roster, profiles=mounts_dir)
             # A declined launch must not consume the one-time checkout grant.
             _confirm_leaked_credentials(mounts_dir, roster)
         vault_transport = vault_transport_for(project.services_mode)
@@ -911,6 +939,13 @@ class TaskEnvironment:
                 unrestricted=False,  # task_runners resolves per-provider config
                 shared_dir=project.task_shared_dir,
                 envs_dir=mounts_dir,
+                profile_dir=mounts_dir,
+                share_profiles=project.profile_scope != "task",
+                skills_dirs=project.skills.directories(
+                    sandbox_live_mounts_dir(), project.project_mounts_dir, task_dir
+                ),
+                skills_access=project.skills.access,
+                project_name=project.name,
                 timezone=project.timezone,
                 enabled_vault_patch_providers=enabled_patch_providers,
                 disabled_vault_patch_providers=disabled_patch_providers,

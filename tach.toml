@@ -1098,6 +1098,7 @@ expose = [
     "ensure_vault",
     "exposed_logins",
     "project_mounts_dir",
+    "task_profiles_dir",
     "resolve_git_identity",
 ]
 from = ["terok.lib.orchestration.environment"]

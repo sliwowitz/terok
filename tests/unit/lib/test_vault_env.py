@@ -20,7 +20,11 @@ from unittest.mock import patch
 import pytest
 
 from terok.lib.core.project_model import ProjectConfig
-from terok.lib.integrations.executor import CLAUDE_OAUTH_UNROUTED_ENV, CLAUDE_OAUTH_UNROUTED_ON
+from terok.lib.integrations.executor import (
+    CLAUDE_OAUTH_UNROUTED_ENV,
+    CLAUDE_OAUTH_UNROUTED_ON,
+    RawSkillsSection,
+)
 from tests.testfs import MOCK_BASE
 from tests.testnet import VAULT_LOOPBACK_URL
 
@@ -174,6 +178,7 @@ class TestUnreadyDefaultAgentHint:
             "name": "proj",
             "default_agent": None,
             "credentials_scope": "shared",
+            "profile_scope": None,
             "is_sealed": False,
         }
         fields.update(overrides)
@@ -433,6 +438,8 @@ def test_materialize_uses_one_fresh_roster_snapshot(tmp_path: Path) -> None:
         git_authorship="human",
         credential_set="default",
         credentials_scope="project",
+        profile_scope=None,
+        skills=RawSkillsSection(),
         project_mounts_dir=tmp_path / "mounts",
         task_shared_dir=tmp_path / "shared",
         timezone=None,
@@ -465,6 +472,10 @@ def test_materialize_uses_one_fresh_roster_snapshot(tmp_path: Path) -> None:
 
     load.assert_called_once_with()
     assert patch_sets.call_args.args[0] is roster
+    spec = assemble.call_args.args[0]
+    assert spec.project_name == project.name
+    assert spec.profile_dir == project.project_mounts_dir
+    assert spec.skills_dirs[-1] == project.tasks_root / "1" / "skills"
     assert assemble.call_args.args[1] is roster
     assert actual_egress is egress
     assert actual_context is assembled.broker_context
@@ -486,6 +497,8 @@ def test_materialize_with_the_vault_on_warns_about_an_unrouted_claude_login(tmp_
         git_authorship="human",
         credential_set="default",
         credentials_scope="shared",
+        profile_scope=None,
+        skills=RawSkillsSection(),
         project_mounts_dir=tmp_path / "mounts",
         task_shared_dir=tmp_path / "shared",
         timezone=None,
@@ -702,10 +715,13 @@ def test_preflight_stops_when_the_mount_switches_while_asking(switched: bool) ->
     """A replacement launch re-reads the project; its answer must cover that mount."""
     from terok.lib.orchestration import environment
 
-    shared = SimpleNamespace(name="proj", credentials_scope="shared")
+    shared = SimpleNamespace(name="proj", credentials_scope="shared", profile_scope=None)
     roster = _roster()
     scoped = SimpleNamespace(
-        name="proj", credentials_scope="project", project_mounts_dir=MOCK_BASE / "proj-mounts"
+        name="proj",
+        credentials_scope="project",
+        profile_scope=None,
+        project_mounts_dir=MOCK_BASE / "proj-mounts",
     )
     with (
         patch.object(environment, "_confirm_leaked_credentials") as asked,
@@ -977,3 +993,22 @@ def test_a_projects_own_login_file_lets_it_launch_whatever_the_file_holds(
     assert _HANDLE_TOKEN not in env
     finding = f"reads no login from claude's login file in this project's agent folders ({login})"
     assert finding in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("exposed_claude")
+def test_first_exposed_login_can_start_in_a_private_task(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A task-specific vendor login has to start without any shared file."""
+    from terok.lib.orchestration.environment import build_task_env_and_volumes
+
+    project = _wizard_project(credentials_scope="project").model_copy(
+        update={"profile_scope": "task"}
+    )
+    _write_login(project.project_mounts_dir)
+    env, volumes, *_ = build_task_env_and_volumes(project, "abc12")
+    assert _HANDLE_TOKEN not in env
+    assert "Sign in inside the task" in capsys.readouterr().err
+    assert any(
+        v.host_path == project.tasks_root / "abc12" / "profiles" / "_claude-config" for v in volumes
+    )

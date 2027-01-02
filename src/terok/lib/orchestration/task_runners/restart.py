@@ -247,7 +247,7 @@ def _preflight_recreation(
         )
     image = _preflight_launch_image(project, runtime)
     if not get_vault_bypass():
-        confirm_leaked_credentials(project, image.roster)
+        confirm_leaked_credentials(project, image.roster, task_id)
     return image
 
 

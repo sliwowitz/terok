@@ -24,7 +24,7 @@ from terok_util.config_stack import ConfigScope
 
 from terok.lib.integrations.sandbox import CredentialsConfigError, gate_use_personal_ssh_default
 
-from ..integrations.executor import ExecutorConfigView
+from ..integrations.executor import ExecutorConfigView, RawProfilesSection, RawSkillsSection
 from ..util.net import git_remote_host
 from ..util.yaml import (
     YAMLError,
@@ -289,6 +289,14 @@ def _build_project_config(
     image_user = (
         raw.image.user if "user" in raw.image.model_fields_set else ExecutorConfigView.image_user()
     )
+    profiles = (
+        raw.profiles
+        if "scope" in raw.profiles.model_fields_set
+        else RawProfilesSection.configured()
+    )
+    skills = RawSkillsSection.configured().model_copy(
+        update=raw.skills.model_dump(exclude_unset=True)
+    )
 
     return ProjectConfig(
         name=pid,
@@ -382,6 +390,8 @@ def _build_project_config(
         base_image=raw.image.base_image,
         family=raw.image.family,
         image_user=image_user,
+        profile_scope=profiles.scope,
+        skills=skills,
         agents=raw.image.agents or (ExecutorConfigView.image_agents() or "all"),
         snippet_inline=raw.image.user_snippet_inline,
         snippet_path=snippet_path,

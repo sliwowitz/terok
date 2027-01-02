@@ -21,7 +21,7 @@ from terok.lib.integrations.executor import (
 )
 
 from ..agent_config import resolve_agent_config, resolve_project_instructions
-from ..environment import project_mounts_dir
+from ..environment import task_profiles_dir
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -101,7 +101,7 @@ def _prepare_agent_config(
             agent=resolved.name,
             instructions=instr_text,
             default_agent=project.default_agent,
-            mounts_base=project_mounts_dir(project),
+            mounts_base=task_profiles_dir(project, task_id),
             roster=roster,
         )
     )

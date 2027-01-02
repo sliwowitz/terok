@@ -50,6 +50,7 @@ def test_render_project_details_handles_instructions_probe_failure() -> None:
     """
     project = MagicMock()
     project.name = "demo"
+    project.profile_scope = None
     project.upstream_url = None
     project.security_class = "online"
     project.agents = []

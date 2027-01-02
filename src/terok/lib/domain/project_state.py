@@ -52,7 +52,10 @@ def project_execution_summary(project: "ProjectConfig") -> tuple[tuple[str, str]
     """
     from ..orchestration.environment import project_mounts_dir
 
-    profile_scope = "host-wide" if project.credentials_scope == "shared" else "this project's"
+    scope = project.profile_scope or (
+        "global" if project.credentials_scope == "shared" else "project"
+    )
+    profile_scope = {"global": "host-wide", "project": "this project's", "task": "per-task"}[scope]
     login_scope = (
         f"project vault ({project.name})"
         if project.credentials_scope == "project"
@@ -61,7 +64,8 @@ def project_execution_summary(project: "ProjectConfig") -> tuple[tuple[str, str]
     data = (
         f"private writable copy of {profile_scope} native profiles at creation; no write-back"
         if project.is_sealed
-        else f"live read/write {profile_scope} native profiles; shared by tasks using that scope"
+        else f"live read/write {profile_scope} native profiles"
+        + ("; persistent per task" if scope == "task" else "; shared by tasks using that scope")
     )
     workspace = (
         f"{project.workspace} -> {_WORKSPACE_TARGET}: live read/write operator bind; not deleted with task"
@@ -70,9 +74,17 @@ def project_execution_summary(project: "ProjectConfig") -> tuple[tuple[str, str]
         + ("private copy in container" if project.is_sealed else "live read/write host directory")
     )
     rows = [
+        ("Skills", f"{project.skills.scope}: {project.skills.access}"),
         ("Login", f"{login_scope} via broker; brokered credentials stay on host"),
         ("Agent data", data),
-        ("Profile source", str(project_mounts_dir(project))),
+        (
+            "Profile source",
+            str(
+                project.tasks_root / "<task>" / "profiles"
+                if scope == "task"
+                else project_mounts_dir(project)
+            ),
+        ),
         (
             "Retention",
             "private container changes survive stop/start, not recreation; live host data persists",

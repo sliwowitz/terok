@@ -39,7 +39,7 @@ from ...util.ansi import (
 from ...util.host_cmd import WORKSPACE_DANGEROUS_DIRNAME
 from ...util.yaml import load as _yaml_load
 from ..agent_config import resolve_agent_config, resolve_project_instructions
-from ..environment import build_task_env_and_volumes, project_mounts_dir
+from ..environment import build_task_env_and_volumes, task_profiles_dir
 from ..hooks import run_hook
 from ..tasks import (
     container_name,
@@ -240,7 +240,7 @@ def task_run_headless(request: HeadlessRunRequest) -> str:
             agent=resolved.name,
             instructions=instr_text,
             default_agent=project.default_agent,
-            mounts_base=project_mounts_dir(project),
+            mounts_base=task_profiles_dir(project, task_id),
             roster=roster,
         )
     )

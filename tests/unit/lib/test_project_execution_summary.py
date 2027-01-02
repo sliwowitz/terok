@@ -51,6 +51,7 @@ def test_scope_and_isolation_are_reported_independently(
     assert rows["Profile source"] == str(expected_source)
     assert not expected_source.exists()
     assert "stop/start, not recreation" in rows["Retention"]
+    assert rows["Skills"] == "all: readonly"
 
 
 def test_kit_exposed_logins_and_operator_binds_are_explicit_exceptions() -> None:
@@ -62,6 +63,8 @@ credentials:
   scope: shared-login
 image:
   agents: codex
+skills:
+  access: off
 run:
   workspace: ./checkout
   volumes: [./reference:/reference:ro, ./cache:/cache:rw]
@@ -77,6 +80,7 @@ shared_dir: true
         project = load_project(_PROJECT)
         rows = project_state.project_execution_summary(project)
     values = dict(rows)
+    assert values["Skills"] == "all: off"
     assert "host-wide vault" in values["Login"]
     assert (
         values["Exposed login opt-ins"]
@@ -166,3 +170,30 @@ async def test_long_project_details_remain_scrollable() -> None:
             widget.scroll_end(animate=False)
             await pilot.pause()
             assert widget.scroll_y > 0
+
+
+@pytest.mark.parametrize("scope", ["global", "project", "task"])
+def test_profile_scope_does_not_change_logins(scope: str) -> None:
+    """Changing profile sharing never changes the project's vault bucket."""
+    from terok.lib.core.config import sandbox_live_mounts_dir
+    from terok.lib.orchestration.environment import task_profiles_dir
+
+    yaml = f"project:\n  name: {_PROJECT}\ncredentials:\n  scope: project\nprofiles:\n  scope: {scope}\n"
+    with mock_git_config(), project_env(yaml, project_name=_PROJECT):
+        project = load_project(_PROJECT)
+        first = task_profiles_dir(project, "1")
+        second = task_profiles_dir(project, "2")
+        assert project.credential_set == _PROJECT
+        assert (
+            first
+            == {
+                "global": sandbox_live_mounts_dir(),
+                "project": project.project_mounts_dir,
+                "task": project.tasks_root / "1" / "profiles",
+            }[scope]
+        )
+        assert (first == second) == (scope != "task")
+        if scope == "task":
+            rows = dict(project_state.project_execution_summary(project))
+            assert "persistent per task" in rows["Agent data"]
+            assert "<task>" in rows["Profile source"]
