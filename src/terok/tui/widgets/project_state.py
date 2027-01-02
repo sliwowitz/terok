@@ -9,6 +9,7 @@ from typing import Any
 
 from rich.style import Style
 from rich.text import Text
+from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from terok.lib.api.gate import GateStalenessInfo
@@ -20,6 +21,7 @@ from ...lib.api import (
     BrokenProject,
     ProjectConfig,
     has_gpu,
+    project_execution_summary,
 )
 from ...lib.util.emoji import render_emoji
 from .task_detail import _get_css_variables
@@ -57,6 +59,9 @@ def render_project_loading(
         Text(f"Base image:  {project.base_image}"),
         Text("Loading details..."),
         tasks_line,
+        Text(""),
+        Text("New-task defaults (retained bindings may differ):"),
+        *(Text(f"  {label}: {value}") for label, value in project_execution_summary(project)),
     ]
     return Text("\n").join(lines)
 
@@ -221,6 +226,9 @@ def render_project_details(
         Text.assemble("Shield:      ", shield_s),
         Text.assemble("Instruct:    ", instr_s),
         tasks_line,
+        Text(""),
+        Text("New-task defaults (retained bindings may differ):"),
+        *(Text(f"  {label}: {value}") for label, value in project_execution_summary(project)),
     ]
 
     gate_commit = state.get("gate_last_commit")
@@ -286,12 +294,17 @@ def render_project_details(
     return Text("\n").join(lines)
 
 
-class ProjectState(Static):
+class ProjectState(VerticalScroll):
     """Panel showing detailed information about the active project."""
 
     def __init__(self, **kwargs: Any) -> None:
-        """Initialize the project state panel."""
-        super().__init__(**kwargs)
+        """Initialize a scrollable panel without clipping long paths and storage details."""
+        self._content = Static()
+        super().__init__(self._content, **kwargs)
+
+    def update(self, content: Text) -> None:
+        """Replace the content while keeping the project's detail panel scrollable."""
+        self._content.update(content)
 
     def show_loading(self, project: ProjectConfig | None, task_count: int | None = None) -> None:
         """Show a loading placeholder while project state is being fetched.
@@ -317,7 +330,7 @@ class ProjectState(Static):
                 state,
                 task_count,
                 staleness,
-                _get_css_variables(self),
+                _get_css_variables(self._content),
                 shield_env=shield_env,
                 review_lag=review_lag,
             )
@@ -325,4 +338,4 @@ class ProjectState(Static):
 
     def set_broken(self, bp: BrokenProject) -> None:
         """Show *bp*'s validation error in place of the normal infrastructure readout."""
-        self.update(render_broken_project(bp, _get_css_variables(self)))
+        self.update(render_broken_project(bp, _get_css_variables(self._content)))

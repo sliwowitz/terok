@@ -92,6 +92,27 @@ The bundled instructions ask agents to save standalone deliverables under
 in the project can read, change, or delete them. Keep secrets out of the
 share and treat files there as untrusted.
 
+## Inspecting effective defaults
+
+`terok config resolved <project>` and the TUI project detail panel show the
+configured Kit, vault login scope, native profile source, storage isolation and
+explicit live bindings. These are **new-task defaults**, not a claim about a
+retained container: its saved workspace and bind grants can differ.
+
+`shared-login` keeps native profiles in this project while using the host-wide
+vault account. This is separate from task isolation. With `shared` isolation,
+profile mounts are live read/write among tasks using that scope. With `sealed`,
+each container gets a writable snapshot at creation, not a blank profile.
+Container changes survive stop/start, but recreation discards them and takes a
+new copy; there is no profile write-back. Explicit operator binds are listed
+separately because they stay live even when sealed. Exposed OAuth opt-ins are
+also shown separately: those file-based logins follow the profile folder, not
+the vault namespace.
+
+Kit-requested storage is determined by the built image. It also follows terok
+isolation; sealed copies do not promise the Kit's sharing or persistence across
+recreation. This summary does not resolve a Kit or read credentials.
+
 ## Shared Agent Configuration Directories
 
 These directories are bind-mounted into every task container so that agents and

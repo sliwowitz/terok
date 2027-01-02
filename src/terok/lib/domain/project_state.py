@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from terok.lib.integrations.sandbox import PodmanRuntime
 
-from ..core.config import build_dir
+from ..core.config import build_dir, exposed_credential_providers
 from ..core.images import project_cli_image
 from ..core.projects import load_project
 from ..core.task_state import container_name as _container_name
@@ -38,6 +38,77 @@ def _scope_has_vault_key(scope: str) -> bool:
 
 if TYPE_CHECKING:
     from ..core.project_model import ProjectConfig
+
+
+_WORKSPACE_TARGET = "/workspace"
+
+
+def project_execution_summary(project: "ProjectConfig") -> tuple[tuple[str, str], ...]:
+    """Describe new-task storage and login policy without resolving or launching images.
+
+    This reports configured defaults, not a retained container's saved bindings.
+    Profile scope and container isolation are independent: project-scoped data
+    can still be shared by every task in that project. No credential is read.
+    """
+    from ..orchestration.environment import project_mounts_dir
+
+    profile_scope = "host-wide" if project.credentials_scope == "shared" else "this project's"
+    login_scope = (
+        f"project vault ({project.name})"
+        if project.credentials_scope == "project"
+        else "host-wide vault"
+    )
+    data = (
+        f"private writable copy of {profile_scope} native profiles at creation; no write-back"
+        if project.is_sealed
+        else f"live read/write {profile_scope} native profiles; shared by tasks using that scope"
+    )
+    workspace = (
+        f"{project.workspace} -> {_WORKSPACE_TARGET}: live read/write operator bind; not deleted with task"
+        if project.workspace
+        else f"managed per-task {_WORKSPACE_TARGET}; "
+        + ("private copy in container" if project.is_sealed else "live read/write host directory")
+    )
+    rows = [
+        ("Kit", f"{project.image_kit} (experimental, next build)" if project.image_kit else "none"),
+        ("Login", f"{login_scope} via broker; brokered credentials stay on host"),
+        ("Agent data", data),
+        ("Profile source", str(project_mounts_dir(project))),
+        (
+            "Retention",
+            "private container changes survive stop/start, not recreation; live host data persists",
+        ),
+        ("Workspace", workspace),
+    ]
+    if exposed := exposed_credential_providers():
+        rows.append(
+            (
+                "Exposed login opt-ins",
+                f"{', '.join(sorted(exposed))}: file logins follow agent-data scope, not vault scope",
+            )
+        )
+    if project.image_kit:
+        rows.append(
+            (
+                "Kit storage",
+                "chosen by the built image; sealed copies do not guarantee Kit persistence or sharing",
+            )
+        )
+    if project.task_shared_dir:
+        rows.append(
+            (
+                "Project share",
+                f"{project.task_shared_dir}: live read/write among this project's tasks",
+            )
+        )
+    rows.extend(
+        (
+            "Operator bind",
+            f"{volume} (live exception; rw unless ro; host data not deleted with task)",
+        )
+        for volume in project.volumes
+    )
+    return tuple(rows)
 
 
 def get_project_state(

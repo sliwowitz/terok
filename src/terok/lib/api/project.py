@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     )
     from terok.lib.domain.project_state import (
         auth_image_staleness_warning as auth_image_staleness_warning,
+        project_execution_summary as project_execution_summary,
     )
     from terok.lib.domain.ssh import (
         summarize_ssh_init as summarize_ssh_init,
@@ -121,6 +122,7 @@ _LAZY: dict[str, str] = {
     "QUESTIONS": "terok.lib.domain.wizards.new_project",
     "Question": "terok.lib.domain.wizards.new_project",
     "auth_image_staleness_warning": "terok.lib.domain.project_state",
+    "project_execution_summary": "terok.lib.domain.project_state",
     "cleanup_images": "terok.lib.domain.image_cleanup",
     "delete_project": "terok.lib.domain.project",
     "derive_project": "terok.lib.domain.project",

@@ -420,6 +420,7 @@ path = "terok.lib.domain.project_state"
 layer = "domain"
 depends_on = [
     "terok.lib.orchestration.image",
+    "terok.lib.orchestration.environment",
     "terok.lib.core.config",
     "terok.lib.core.images",
     "terok.lib.core.projects",

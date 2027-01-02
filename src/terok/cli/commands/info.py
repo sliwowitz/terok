@@ -7,8 +7,8 @@ Exposes the ``terok config`` subcommand group:
 
 - ``config paths`` — list every directory terok reads from or writes to,
   with existence flags and any active environment-variable overrides.
-- ``config resolved`` — render the per-project agent config with the
-  scope provenance that produced each key.
+- ``config resolved`` — show effective storage/login defaults and the per-project
+  agent config with the scope provenance that produced each key.
 - ``config schema`` — render every available key for ``global`` (config.yml)
   or ``project`` (project.yml), introspected directly from the Pydantic
   models, with types/defaults/descriptions.  ``--json`` emits raw JSON Schema.
@@ -80,7 +80,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     # config resolved — resolved agent config with provenance
     p_resolved = config_sub.add_parser(
         "resolved",
-        help="Show resolved agent config for a project (with provenance per level)",
+        help="Show storage/login defaults and resolved agent config for a project",
     )
     set_completer(
         p_resolved.add_argument("project_name", help="Project name"), _complete_project_names
@@ -301,13 +301,18 @@ def _list_resource_names(pkg: Any, *, suffix: str | None, warn_label: str) -> li
 
 
 def _cmd_config_resolved(project_name: str) -> None:
-    """Show resolved agent config with provenance annotations."""
+    """Show effective storage/login policy and agent config with provenance."""
+    from ...lib.api import project_execution_summary
     from ...lib.core.projects import load_project
     from ...lib.orchestration.agent_config import build_agent_config_stack
 
     color = _supports_color()
 
     project = load_project(project_name)
+    print(f"Execution defaults for '{project_name}' (new tasks; retained bindings may differ):")
+    for label, value in project_execution_summary(project):
+        print(f"  {label}: {value}")
+    print()
     stack = build_agent_config_stack(
         project_name,
         agent_config=project.agent_config,

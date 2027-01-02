@@ -48,6 +48,12 @@ def make_project(**overrides: object) -> mock.Mock:
     project.security_class = "online"
     project.agents = ["codex"]
     project.agent_config = {}
+    project.credentials_scope = "shared"
+    project.is_sealed = False
+    project.image_kit = None
+    project.workspace = None
+    project.volumes = ()
+    project.task_shared_dir = None
     project.root = TEST_PROJECT_ROOT
     for key, value in overrides.items():
         setattr(project, key, value)
