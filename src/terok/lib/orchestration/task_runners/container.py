@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from terok_util import SetupRequiredError, open_untrusted_directory
 
-from terok.lib.core.config import require_experimental
+from terok.lib.core.config import get_global_section, get_vault_bypass, require_experimental
 from terok.lib.integrations.executor import (
     AgentRoster,
     AgentRunner,
@@ -221,12 +221,33 @@ class _LaunchImage(NamedTuple):
 def _preflight_launch_image(project: ProjectConfig, runtime: ContainerRuntime) -> _LaunchImage:
     """Validate before teardown and select storage and launch by the same immutable image."""
     _require_wayland_experimental(project.wayland)
+    _preflight_vault_proxy(project)
     try:
         image = require_image_input_protocol(runtime.image(project_cli_image(project.name)))
         return _LaunchImage(image.id, AgentRoster.load().for_image(image.labels))
     except InputProtocolMismatch as exc:
         raise SystemExit(_protocol_remedy(project.name, exc)) from exc
     except (RuntimeError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _preflight_vault_proxy(project: ProjectConfig) -> None:
+    """Reject an unavailable proxy before recreation can remove the task."""
+    cfg = make_sandbox_config()
+    if cfg.vault_proxy == "native":
+        # A schema error normally resets the whole config to defaults. Never
+        # drop a request for interception on that account.
+        if get_global_section("vault").get("proxy", "native") != "native":
+            raise SystemExit("Cannot apply vault.proxy: fix the invalid config.yml first.")
+        return
+    require_experimental("vault.proxy: mitm")
+    if get_vault_bypass():
+        raise SystemExit(
+            "vault.proxy: mitm is incompatible with vault.bypass_no_secret_protection."
+        )
+    try:
+        cfg.validate_interception(_rt.resolve_runtime_name(project))
+    except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
 

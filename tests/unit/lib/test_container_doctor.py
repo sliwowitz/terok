@@ -31,6 +31,7 @@ from terok.lib.orchestration.container_doctor import (
     run_container_doctor,
 )
 from tests.testfs import MOCK_BASE
+from tests.testnet import FAKE_PEER_PORT, GATE_PORT, VAULT_LOOPBACK_PORT
 
 MOCK_TASK_DIR = MOCK_BASE / "projects" / "proj" / "tasks" / "42"
 
@@ -660,7 +661,9 @@ class TestRunContainerDoctor:
         cname = "proj-cli-42"
         sidecar_dir = tmp_path / "state" / "sidecar"
         sidecar_dir.mkdir(parents=True)
-        (sidecar_dir / f"{cname}.json").write_text(json.dumps({"ipc_mode": "socket"}))
+        (sidecar_dir / f"{cname}.json").write_text(
+            json.dumps({"ipc_mode": "socket", "interception": "providers"})
+        )
         mock_sandbox_cfg.return_value = MagicMock(
             state_dir=tmp_path / "state",
             gate_port=18700,
@@ -676,11 +679,16 @@ class TestRunContainerDoctor:
         assert checks == []
         assert mock_sandbox_checks.call_args.kwargs["token_broker_port"] is None
         assert mock_sandbox_checks.call_args.kwargs["ssh_signer_port"] is None
+        assert (
+            mock_roster.shared.return_value.doctor_checks.call_args.kwargs["interception"]
+            == "providers"
+        )
 
     @patch("terok.lib.orchestration.container_doctor._terok_doctor_checks", return_value=[])
     @patch("terok.lib.orchestration.container_doctor.AgentRoster")
     @patch("terok.lib.orchestration.container_doctor.sandbox_doctor_checks", return_value=[])
     @patch("terok.lib.orchestration.container_doctor.make_sandbox_config")
+    @pytest.mark.parametrize("scope", ["off", "providers"])
     def test_collect_all_checks_honours_a_tcp_sidecar_under_a_socket_project(
         self,
         mock_sandbox_cfg: MagicMock,
@@ -688,8 +696,9 @@ class TestRunContainerDoctor:
         mock_roster: MagicMock,
         mock_terok_checks: MagicMock,
         tmp_path: Path,
+        scope: str,
     ) -> None:
-        """A TCP-launched container keeps its TCP checks under a now-socket project."""
+        """Only workload-facing TCP services are probed from a retained container."""
         import json
 
         from terok.lib.orchestration.container_doctor import _collect_all_checks
@@ -699,7 +708,13 @@ class TestRunContainerDoctor:
         sidecar_dir.mkdir(parents=True)
         (sidecar_dir / f"{cname}.json").write_text(
             json.dumps(
-                {"ipc_mode": "tcp", "tcp_port": 18800, "ssh_signer_port": 18801, "gate_port": 18802}
+                {
+                    "ipc_mode": "tcp",
+                    "interception": scope,
+                    "tcp_port": VAULT_LOOPBACK_PORT,
+                    "ssh_signer_port": FAKE_PEER_PORT,
+                    "gate_port": GATE_PORT,
+                }
             )
         )
         mock_sandbox_cfg.return_value = MagicMock(
@@ -715,8 +730,10 @@ class TestRunContainerDoctor:
         )
 
         assert checks == []
-        assert mock_sandbox_checks.call_args.kwargs["token_broker_port"] == 18800
-        assert mock_sandbox_checks.call_args.kwargs["ssh_signer_port"] == 18801
+        expected = VAULT_LOOPBACK_PORT if scope == "off" else None
+        assert mock_sandbox_checks.call_args.kwargs["token_broker_port"] == expected
+        assert mock_terok_checks.call_args.args[1] == expected
+        assert mock_sandbox_checks.call_args.kwargs["ssh_signer_port"] == FAKE_PEER_PORT
 
 
 class TestStreamingGrouping:
@@ -959,6 +976,26 @@ class TestPerContainerReachability:
         assert all(
             str(path) in detail for path, (_, _, detail) in zip(socket_paths, results, strict=True)
         )
+
+    def test_transparent_vault_socket_is_outside_the_workload_mount(self, tmp_path: Path) -> None:
+        """A missing native socket is expected when only the proxy can reach the broker."""
+        from terok.lib.orchestration import container_doctor as doctor
+
+        cname = "proj-cli-42"
+        cfg = self._cfg("socket", state_dir=tmp_path / "state", runtime_dir=tmp_path / "rt")
+        private = tmp_path / Path(CONTAINER_VAULT_SOCKET).name
+        private.touch()
+        cfg.private_vault_socket.return_value = private
+        with (
+            patch.object(doctor, "make_sandbox_config", return_value=cfg),
+            patch.object(
+                doctor, "_read_sidecar_wiring", return_value={"interception": "providers"}
+            ),
+        ):
+            vault, _gate = doctor._check_per_container_services(cname, fallback_mode="socket")
+
+        cfg.private_vault_socket.assert_called_once_with(cname)
+        assert vault == ("ok", "Vault reachable", f"socket present ({private})")
 
     def test_socket_mode_warns_when_socket_missing(self, tmp_path: Path) -> None:
         from terok.lib.orchestration.container_doctor import _check_per_container_services

@@ -445,8 +445,13 @@ def make_sandbox_config(project: ProjectConfig | None = None) -> SandboxConfig:
     """
     from terok.lib.integrations.sandbox import SandboxConfig
 
+    vault = _load_validated().vault
     return SandboxConfig(
+        experimental=is_experimental(),
         vault_dir=vault_dir(),
+        vault_proxy=vault.proxy,
+        mitm_scope=vault.mitm_scope,
+        mitm_observability=vault.mitm_observability,
         gate_port=get_gate_server_port(),
         token_broker_port=get_vault_token_broker_port(),
         ssh_signer_port=get_vault_ssh_signer_port(),

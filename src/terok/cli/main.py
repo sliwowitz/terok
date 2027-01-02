@@ -329,8 +329,12 @@ def main(prog: str = "terok") -> None:
     if getattr(args, "cmd", None) == "tui":
         import os
 
+        command = sys.argv.index("tui")
         os.execlp(  # nosec B606 - resolved host tool, user's own flags
-            require_host_tool("terok-tui"), "terok-tui", *sys.argv[sys.argv.index("tui") + 1 :]
+            require_host_tool("terok-tui"),
+            "terok-tui",
+            *sys.argv[1:command],
+            *sys.argv[command + 1 :],
         )
         return  # type: ignore[unreachable]  # in tests os.execlp is mocked
 

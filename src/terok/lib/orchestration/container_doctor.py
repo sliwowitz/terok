@@ -474,7 +474,7 @@ def _container_runtime_dir(cname: str) -> Path:
 
 
 def _read_sidecar_wiring(cname: str) -> dict[str, int | str]:
-    """Read the per-container sidecar JSON: recorded transport + TCP ports.
+    """Read the sidecar's recorded transport, interception scope and TCP ports.
 
     The sidecar is the same file the supervisor reads to learn its wiring,
     so it is ground truth for the *running* container: ``ipc_mode`` is the
@@ -499,8 +499,9 @@ def _read_sidecar_wiring(cname: str) -> dict[str, int | str]:
         for k in ("tcp_port", "ssh_signer_port", "gate_port")
         if isinstance(v := payload.get(k), int)
     }
-    if isinstance(mode := payload.get("ipc_mode"), str):
-        wiring["ipc_mode"] = mode
+    for key in ("ipc_mode", "interception"):
+        if isinstance(value := payload.get(key), str):
+            wiring[key] = value
     return wiring
 
 
@@ -538,8 +539,7 @@ _SUPERVISOR_DOWN_SUFFIX = f" — supervisor is not running (see '{_SUPERVISOR_CH
 
 def _check_service_reachable(
     label: str,
-    cname: str,
-    socket_relative_path: Path,
+    sock_path: Path,
     tcp_port: int | None,
     *,
     mode: str,
@@ -560,7 +560,6 @@ def _check_service_reachable(
     """
     miss = "" if supervisor_up else _SUPERVISOR_DOWN_SUFFIX
     if mode == "socket":
-        sock_path = _container_runtime_dir(cname) / socket_relative_path
         if sock_path.exists():
             return ("ok", label, f"socket present ({sock_path})")
         return ("warn", label, f"socket missing ({sock_path}){miss}")
@@ -587,19 +586,23 @@ def _check_per_container_services(
     """
     wiring = _read_sidecar_wiring(cname)
     mode = _effective_ipc_mode(wiring, fallback_mode)
+    run_dir = _container_runtime_dir(cname)
+    vault_socket = (
+        run_dir / _VAULT_SOCKET_RELATIVE_PATH
+        if wiring.get("interception", "off") == "off"
+        else make_sandbox_config().private_vault_socket(cname)
+    )
     return [
         _check_service_reachable(
             "Vault reachable",
-            cname,
-            _VAULT_SOCKET_RELATIVE_PATH,
+            vault_socket,
             _as_int(wiring.get("tcp_port")),
             mode=mode,
             supervisor_up=supervisor_up,
         ),
         _check_service_reachable(
             "Gate reachable",
-            cname,
-            _GATE_SOCKET_RELATIVE_PATH,
+            run_dir / _GATE_SOCKET_RELATIVE_PATH,
             _as_int(wiring.get("gate_port")),
             mode=mode,
             supervisor_up=supervisor_up,
@@ -664,6 +667,12 @@ def _collect_all_checks(
             "vault.ssh_signer_port in config.yml."
         )
 
+    # In a transparent task the proxy, not the workload, reaches the
+    # broker. Keep its host probe but skip the container probe and env check.
+    interception = str(wiring.get("interception", "off"))
+    if interception != "off":
+        token_broker_port = None
+
     checks: list[DoctorCheck] = []
     checks.extend(
         sandbox_doctor_checks(
@@ -674,7 +683,12 @@ def _collect_all_checks(
             container_name=cname,
         )
     )
-    checks.extend(AgentRoster.shared().doctor_checks(token_broker_port=token_broker_port))
+    checks.extend(
+        AgentRoster.shared().doctor_checks(
+            token_broker_port=token_broker_port,
+            interception=interception,
+        )
+    )
     # Tolerant meta read: the doctor must diagnose, not die, when the task
     # meta is absent (the token-chain check then reports the gap itself).
     meta = read_task_meta(tasks_meta_dir(project_name), task_id) if task_id else None

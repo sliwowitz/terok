@@ -542,6 +542,8 @@ def test_make_sandbox_config_default(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     sc = cfg.make_sandbox_config()
     assert sc.state_dir == sandbox_state
     assert sc.vault_dir == (tmp_path / "creds").resolve()
+    assert sc.vault_proxy == "native"
+    assert sc.interception == "off"
 
 
 def test_make_sandbox_config_ssh_keys_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -832,10 +834,14 @@ def test_is_experimental_cli_flag_wins(monkeypatch: pytest.MonkeyPatch, tmp_path
     """CLI flag (``set_experimental``) overrides the config file."""
     monkeypatch.setenv(
         "TEROK_CONFIG_FILE",
-        str(write_config(tmp_path, "experimental: false\n")),
+        str(write_config(tmp_path, "experimental: false\nvault: {proxy: mitm}\n")),
     )
     cfg.set_experimental(True)
     assert cfg.is_experimental() is True
+    sandbox = cfg.make_sandbox_config()
+    assert sandbox.experimental is True
+    assert sandbox.interception == "providers"
+    assert sandbox.mitm_observability == "off"
 
 
 # ---------- Claude agent config getters ----------

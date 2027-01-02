@@ -606,7 +606,7 @@ def _shared_config_patch_providers(roster: AgentRoster) -> frozenset[str]:
 
 
 def _vault_patch_provider_sets(
-    roster: AgentRoster, *, vault_bypass: bool = False
+    roster: AgentRoster, *, vault_bypass: bool = False, transparent: bool = False
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Return ``(enabled, disabled)`` shared-config patch provider sets.
 
@@ -615,9 +615,16 @@ def _vault_patch_provider_sets(
     owns them.  Codex is special only in its feature gate: the secure
     vaulted OAuth mode enables the shared ``~/.codex/config.toml`` rewrite;
     disabled/exposed/bypassed modes remove stale managed Codex URLs.
-    """
-    from ..core.config import is_codex_oauth_proxied
 
+    Transparent tasks skip shared patches. Instead, the executor withholds
+    disabled OAuth logins from the task's private credential snapshots.
+    """
+    from ..core.config import is_codex_oauth_proxied, is_login_enabled_for
+
+    if transparent:
+        return frozenset(), frozenset(
+            name for name in roster.auth_providers if not is_login_enabled_for(name)
+        )
     providers = _shared_config_patch_providers(roster)
     if vault_bypass:
         return frozenset(), providers
@@ -850,7 +857,7 @@ class TaskEnvironment:
         vault_transport = vault_transport_for(project.services_mode)
 
         enabled_patch_providers, disabled_patch_providers = _vault_patch_provider_sets(
-            roster, vault_bypass=vault_bypass
+            roster, vault_bypass=vault_bypass, transparent=cfg.vault_proxy == "mitm"
         )
 
         result = assemble_container_env(
@@ -875,6 +882,7 @@ class TaskEnvironment:
                 human_email=project.human_email or "nobody@localhost",
                 credential_scope=project.name,
                 credential_set=project.credential_set,
+                vault_proxy=cfg.vault_proxy,
                 vault_transport=vault_transport,
                 vault_required=not vault_bypass,
                 unrestricted=False,  # task_runners resolves per-provider config

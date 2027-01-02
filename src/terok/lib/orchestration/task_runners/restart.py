@@ -47,6 +47,7 @@ from .container import (
     _launch_lock,
     _podman_start,
     _preflight_launch_image,
+    _preflight_vault_proxy,
     _print_login_instructions,
     _protocol_remedy,
     _repeat_startup_warnings,
@@ -175,12 +176,12 @@ def _make_running(
         print(f"Restarting task {project_name}/{task_id} ({mode})...")
 
     # Either rung is refused here, before anything is disturbed: a resume
-    # must be able to keep its desktop grant and republish only where the
+    # must keep its service wiring and republish only where the
     # cleartext policy allows, a replacement needs its image.
     if reason is None:
         if mode == "toad":
             _require_retained_publication_allowed(task_id, meta)
-        _preflight_retained_desktop(project, cname)
+        _preflight_retained_services(project, cname)
     else:
         image = _preflight_recreation(project, task_id, mode, reason, allow_recreation, runtime)
 
@@ -315,8 +316,8 @@ def _warn_container_only_workspace(
         )
 
 
-def _preflight_retained_desktop(project: ProjectConfig, cname: str) -> None:
-    """Refuse a resume that cannot keep its desktop grant, before anything is disturbed.
+def _preflight_retained_services(project: ProjectConfig, cname: str) -> None:
+    """Check retained desktop and proxy grants before changing a task's inputs.
 
     Every path that starts an existing container runs this first, ahead of
     the steps that rewrite its inputs or stop it.  The saved mode — not the
@@ -324,9 +325,12 @@ def _preflight_retained_desktop(project: ProjectConfig, cname: str) -> None:
     sandbox must still be able to verify the grant the container retains.
     """
     _require_saved_wayland_experimental(cname)
+    _preflight_vault_proxy(project)
     try:
-        _sandbox(project).wayland_preflight(cname)
-    except RuntimeError as exc:
+        sandbox = _sandbox(project)
+        sandbox.mitm_preflight(cname)
+        sandbox.wayland_preflight(cname)
+    except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 
 

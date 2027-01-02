@@ -38,6 +38,7 @@ _MODE = "cli"
 _CONTAINER = container_name(_NAME, _MODE, _TASK)
 _GIT_HOST = git_remote_host(TEST_UPSTREAM_URL)
 _VAULT_HOST = "api.vendor.example"
+_SHARED_HOST = "tools.example"
 _ROSTER_HOST = "telemetry.example"
 _LAN_ENTRY = f"buildbox.lan.example:{SSH_PORT}"
 _RULESET = "table inet terok_shield {\n\tchain output {\n\t}\n}\n"
@@ -55,7 +56,9 @@ def _task(
     yml = f'project:\n  name: {_NAME}\ngit:\n  upstream_url: "{TEST_UPSTREAM_URL}"\n' + shield_yml
     roster = MagicMock()
     roster.compose_egress.return_value = SimpleNamespace(
-        deny_to_vault=(_VAULT_HOST,), provider_allow=(_ROSTER_HOST,)
+        deny_to_vault=(_VAULT_HOST,),
+        relay_hosts=(_VAULT_HOST, _SHARED_HOST),
+        provider_allow=(_ROSTER_HOST,),
     )
     with (
         project_env(yml, project_name=_NAME),
@@ -67,6 +70,7 @@ def _task(
         patch(f"{_RUNNERS}.container._sandbox") as sandbox,
     ):
         roster_cls.shared.return_value = roster
+        sandbox.return_value.config.interception = "off"
         task_dir = load_project(_NAME).tasks_root / _TASK
         if shielded:
             (task_dir / "shield").mkdir(parents=True)
@@ -93,9 +97,33 @@ def test_reload_hands_shield_the_tiers_a_restart_would_and_returns_the_posture()
     assert call.args == (_CONTAINER, task.task_dir)
     assert call.kwargs["relay_only"] == (_VAULT_HOST,)
     assert "security_deny" not in call.kwargs
+    assert call.kwargs["interception"] == "off"
+    assert call.kwargs["relay_hosts"] == ()
     assert call.kwargs["provider_allow"] == (_ROSTER_HOST, *EGRESS_SETS["python"])
     assert call.kwargs["project_allow"] == (_GIT_HOST, _LAN_ENTRY)
     assert call.kwargs["override"] == (_VAULT_HOST,)
+
+
+def test_reload_distinguishes_shared_hosts_from_relay_only_destinations() -> None:
+    """A shared API host may need interception without a blanket denial of direct access."""
+    with _task() as task:
+        task.sandbox.config.interception = "providers"
+        task_shield_reload(_NAME, _TASK)
+
+    call = task.sandbox.shield_reload.call_args
+    assert call.kwargs["interception"] == "providers"
+    assert call.kwargs["relay_only"] == (_VAULT_HOST,)
+    assert call.kwargs["relay_hosts"] == (_VAULT_HOST, _SHARED_HOST)
+
+
+def test_reload_cannot_switch_the_retained_proxy() -> None:
+    """Changing the proxy requires recreating the container, not refreshing its firewall."""
+    with _task() as task:
+        task.sandbox.mitm_preflight.side_effect = ValueError("recreate")
+        with pytest.raises(ValueError, match="recreate"):
+            task_shield_reload(_NAME, _TASK)
+
+    task.sandbox.shield_reload.assert_not_called()
 
 
 def test_reload_refuses_a_task_created_without_the_shield() -> None:

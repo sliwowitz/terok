@@ -116,6 +116,19 @@ class TestTuiSubcommand:
             args = mock_exec.call_args[0]
             assert args == (tui_binary, "terok-tui", "--no-tmux", "--experimental")
 
+    def test_tui_keeps_root_experimental_opt_in(self, tui_binary: str) -> None:
+        """A global opt-in must reach the TUI process that actually launches tasks."""
+        from terok.cli.main import main
+
+        with (
+            patch("os.execlp") as execute,
+            patch("sys.argv", ["terok", "--experimental", "tui"]),
+            patch("terok.lib.core.config.set_experimental"),
+        ):
+            main()
+
+        execute.assert_called_once_with(tui_binary, "terok-tui", "--experimental")
+
     def test_tui_listed_in_help(self) -> None:
         """``terok --help`` lists ``tui`` as a subcommand."""
         result = _run_cli("--help")

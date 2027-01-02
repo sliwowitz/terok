@@ -407,6 +407,18 @@ class TestVaultPatchProviderSets:
         assert enabled == frozenset({"gh", "vibe"})
         assert disabled == frozenset({"codex"})
 
+    def test_transparent_tasks_gate_logins_even_without_shared_patches(self) -> None:
+        """A disabled Claude login cannot ride the default HTTPS endpoint."""
+        from terok.lib.orchestration.environment import _vault_patch_provider_sets
+
+        with patch(
+            "terok.lib.core.config.is_login_enabled_for", side_effect=lambda n: n != "claude"
+        ):
+            enabled, disabled = _vault_patch_provider_sets(self._roster(), transparent=True)
+
+        assert enabled == frozenset()
+        assert disabled == frozenset({"claude"})
+
     def test_vault_bypass_disables_all_shared_patches(self) -> None:
         """Vault bypass removes stale managed config for every patch provider."""
         from terok.lib.orchestration.environment import _vault_patch_provider_sets
@@ -495,13 +507,17 @@ def test_materialize_with_the_vault_on_warns_about_an_unrouted_claude_login(tmp_
     env_module = "terok.lib.orchestration.environment"
 
     with (
-        patch(f"{env_module}.make_sandbox_config"),
+        patch(
+            f"{env_module}.make_sandbox_config", return_value=SimpleNamespace(vault_proxy="mitm")
+        ),
         patch(f"{env_module}._security_mode_env_and_volumes", return_value=({}, [])),
         patch("terok.lib.core.config.get_vault_bypass", return_value=False),
         patch(f"{env_module}._check_project_credentials_present"),
         patch("terok.lib.integrations.executor.AgentRoster.load", return_value=roster),
         patch(f"{env_module}._vault_patch_provider_sets", return_value=(frozenset(), frozenset())),
-        patch("terok.lib.integrations.executor.assemble_container_env", return_value=assembled),
+        patch(
+            "terok.lib.integrations.executor.assemble_container_env", return_value=assembled
+        ) as assemble,
         patch(f"{env_module}.exposed_credential_providers", return_value=frozenset()),
         patch(f"{env_module}._apply_claude_oauth_overrides", return_value=True),
         patch(f"{env_module}._confirm_leaked_credentials") as leaked,
@@ -510,6 +526,8 @@ def test_materialize_with_the_vault_on_warns_about_an_unrouted_claude_login(tmp_
         TaskEnvironment(project, "1").materialize()
 
     leaked.assert_called_once()
+    assert assemble.call_args.args[0].vault_proxy == "mitm"
+    assert assemble.call_args.args[0].vault_required
     (env, warned_roster, warned_project, selected), kwargs = warn.call_args
     assert (warned_roster, warned_project, selected) == (roster, project, None)
     assert kwargs == {"oauth_skipped": True}

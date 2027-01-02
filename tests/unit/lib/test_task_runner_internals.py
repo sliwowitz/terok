@@ -867,6 +867,7 @@ class TestRefreshShieldTiers:
             patch("terok.lib.orchestration.task_runners.container._sandbox") as sandbox,
         ):
             roster_cls.shared.return_value = roster
+            sandbox.return_value.config.interception = "off"
             _refresh_shield_tiers(project, "ctr", tmp_path)
 
         sandbox.return_value.shield_refresh.assert_called_once_with(
@@ -874,6 +875,8 @@ class TestRefreshShieldTiers:
             tmp_path,
             runtime="crun",
             relay_only=("api.anthropic.com",),
+            interception="off",
+            relay_hosts=(),
             provider_allow=("telemetry.example",),
             project_allow=("github.com",),
             override=(),
@@ -902,6 +905,7 @@ class TestRefreshShieldTiers:
             patch("terok.lib.orchestration.task_runners.container._sandbox") as sandbox,
         ):
             roster_cls.shared.return_value = roster
+            sandbox.return_value.config.interception = "off"
             _refresh_shield_tiers(project, "ctr", tmp_path)
 
         kwargs = sandbox.return_value.shield_refresh.call_args.kwargs

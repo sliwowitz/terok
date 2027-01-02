@@ -199,11 +199,14 @@ def _refresh_shield_tiers(project: ProjectConfig, cname: str, task_dir: Path) ->
 
     with timed_phase(f"shield[{cname}]: refresh policy bundle"):
         try:
-            _sandbox(project).shield_refresh(
+            sandbox = _sandbox(project)
+            interception = sandbox.config.interception
+            sandbox.shield_refresh(
                 cname,
                 task_dir,
                 runtime=_rt.launch_runtime_arg(project),
-                **_current_shield_tiers(project),
+                interception=interception,
+                **_current_shield_tiers(project, interception),
             )
         except (RuntimeError, ValueError) as exc:
             raise SystemExit(
@@ -212,7 +215,7 @@ def _refresh_shield_tiers(project: ProjectConfig, cname: str, task_dir: Path) ->
             ) from exc
 
 
-def _current_shield_tiers(project: ProjectConfig) -> dict[str, tuple[str, ...]]:
+def _current_shield_tiers(project: ProjectConfig, interception: str) -> dict[str, tuple[str, ...]]:
     """The four shield tiers as today's roster and project config author them.
 
     The inputs a launch uses, keyed by the keyword sandbox takes each tier
@@ -231,6 +234,7 @@ def _current_shield_tiers(project: ProjectConfig) -> dict[str, tuple[str, ...]]:
     project_allow, override = _compose_shield_tiers(project)
     return {
         "relay_only": egress.deny_to_vault,
+        "relay_hosts": egress.relay_hosts if interception != "off" else (),
         "provider_allow": _shipped_allow(project, egress),
         "project_allow": project_allow,
         "override": override,
@@ -274,11 +278,15 @@ def task_shield_reload(project_name: str, task_id: str) -> ShieldState:
     from .container import _sandbox
 
     with timed_phase(f"shield[{cname}]: reload policy"):
-        return _sandbox(project).shield_reload(
+        sandbox = _sandbox(project)
+        sandbox.mitm_preflight(cname)
+        interception = sandbox.config.interception
+        return sandbox.shield_reload(
             cname,
             task_dir,
             runtime=_rt.launch_runtime_arg(project),
-            **_current_shield_tiers(project),
+            interception=interception,
+            **_current_shield_tiers(project, interception),
         )
 
 
