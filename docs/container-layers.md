@@ -14,7 +14,7 @@ terok builds project containers in three logical layers. L0 (dev) and L1 (agent)
 - Based on `fedora:44` by default (override via `image.base_image`).
 - Installs common tooling (git, openssh-client, ripgrep, vim, etc.).
 - Creates `/workspace` and sets `WORKDIR` to `/workspace`.
-- Verifies or creates the [guest account](usage.md#image-account-and-experimental-kits) with passwordless sudo and records its identity in image labels.
+- Verifies or creates the [guest account](usage.md#image-account-and-kit-composition) with passwordless sudo and records its identity in image labels.
 - Stages `init-ssh-and-repo.sh` at `/usr/local/bin` and makes it the default `CMD`.
 - Default repository root: `REPO_ROOT=/workspace`.
 
@@ -34,24 +34,18 @@ Built `FROM` L0. L1 also installs the current workspace initialization
 script so rebuilding the agent layer upgrades a cached base safely.
 
 - Installs the agent CLIs and supporting tools selected from the roster (`terok agents list` shows what is available; defaults come from `image.agents`).
-- With `image.kit`, composes published mixins instead of rerunning native installers for the same tools. Guest identity and the local Kit definition distinguish cached image variants.
+- Composes the selected Kit definitions: published mixin images, local scratch-overlay recipes and native integration metadata. Shared published dependencies are deduplicated. Guest identity and local definition inputs distinguish cached image variants; there is no separate `image.kit` selector.
 - The unsuffixed tag (`terok-l1-cli:<base-tag>`) is a **default alias**: it points at whichever L1 was last built with the user's configured default agent selection, so host-wide flows (`terok auth <provider>`) can rely on it containing every configured agent. Explicit selections get only their suffixed tag.
 
 #### Vibe installation and upgrades
 
-Native Vibe is installed as the guest through uv with GIL-enabled Python 3.14, separate
-from system Python. In containers built with this roster, run
-`uv tool upgrade mistral-vibe` without sudo, then restart Vibe. The bulk
-`sudo update-all-the-things` helper targets the same installation.
-
-To replace the older root-owned pipx installation, run
-`terok project build <project> --refresh-agents` and create a new task.
-Rebuilding images does not change existing task containers. An in-container
-upgrade affects only that container, not the image or other tasks.
-
-The old `vibe-readable-colors.dockerinclude` example patched Vibe's Python TUI.
-[Vibe 3 removed that TUI](https://github.com/mistralai/mistral-vibe/releases/tag/v3.0.0),
-so the example has been removed. Use Vibe's `/theme` command instead.
+The local Vibe Kit installs `mistral-vibe==3.2.10` with uv and Python 3.14.
+This version supports the native broker integration; the stock upstream
+Vibe mixin is not used for this selection. Use
+`terok project build <project> --refresh-agents` and recreate the task after
+updating that definition. Rebuilding does not replace software in retained
+containers. A container-local upgrade affects only that container and is not
+a reproducible change to the selected Kit.
 
 Vibe's native experimental model catalog is enabled in the image for CLI,
 headless, and ACP sessions. The Mistral backend fetches the catalog through
@@ -73,14 +67,14 @@ selection. Old unverified pointers are ignored, not imported. Rebuild and
 recreate the task container to install the hook helper and ACP adapter.
 Initial instructions and agent-history tracking are unchanged.
 
-By default, projects share host-wide agent mounts and logins. Set
-[`credentials.scope`](shared-dirs.md#shared-agent-configuration-directories)
-to `shared-login` for private mounts or `project` for private mounts and
-private vault logins. Exposed logins always follow the mounts.
-The tasks of a project share its mounts in every case, unless the project is
-sealed. There is no `credentials.scope: task` option;
-`project.isolation: sealed` copies data instead of bind-mounting it and is
-not persistent per-task agent-mount configuration.
+Profile backing is independent of vault login scope. Use
+[`profiles.scope`](shared-dirs.md#shared-agent-configuration-directories)
+`global`, `project` or `task`; when omitted, the previous `credentials.scope`
+behavior supplies the default (`shared` selects global profiles, other values
+select project profiles). Exposed file-based logins follow profile backing.
+Sealed isolation copies the chosen profiles without write-back; task scope
+instead selects separate persistent backing for each task. Shared skills have
+their own scope and access policy.
 
 ### L2 — Project Image (`<project>:l2-cli`)
 
@@ -93,8 +87,10 @@ Built `FROM` the L1 image.
 
 `terok project generate <project>` renders Dockerfiles into the per-project build directory:
 `L0.Dockerfile`, `L1.cli.Dockerfile`, `L2.Dockerfile`.
-For a Kit, the generated L1 is only an offline preview; use `terok project build`
-to resolve the published content and stage the full recipe.
+The generated L0/L1 files are offline previews. Use `terok project build` to
+resolve published content, build local overlays and stage the full context;
+generation alone neither fetches registry metadata nor creates a complete Kit
+build context.
 
 | Command | Layers Built | When to Use |
 |---------|-------------|-------------|
@@ -104,7 +100,10 @@ to resolve the published content and stage the full recipe.
 | `terok project build <project> --agents <list>\|all` | L1 (if missing) + L2 | One-shot override of which agents bake into L1 |
 | `terok project build <project> --dev` | + L2-dev image | Manual debugging container |
 
-`--refresh-agents` rebuilds L1 with a fresh `AGENT_CACHE_BUST` build-arg (L0 is re-run fully cached); the per-agent install layers below the cache-bust point are re-executed, the system-package layer above it is reused.
+`--refresh-agents` resolves the selected Kit definitions again and rebuilds L1,
+including local overlay recipes, while reusing the cached development base.
+Digest-pinned sources stay at their pinned content; refreshing does not change
+a version pin.
 
 `--full-rebuild` passes `--no-cache --pull=always`, forcing a fresh base-image pull and re-running system-package installs.
 

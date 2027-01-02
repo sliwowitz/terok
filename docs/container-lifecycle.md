@@ -159,7 +159,7 @@ Auth containers are ephemeral because:
 │ L0: terok-l0:<base-tag>                                           │
 │ ┌───────────────────────────────────────────────────────────────┐ │
 │ │ Distro base (default fedora:44) + git, ssh, vim, ripgrep, ... │ │
-│ │ + dev user + /workspace                                       │ │
+│ │ + agent user + /workspace                                       │ │
 │ └───────────────────────────────────────────────────────────────┘ │
 └───────────────────────────────────────────────────────────────────┘
                 │
@@ -186,11 +186,15 @@ Auth containers are ephemeral because:
 └───────────────────────────────┘
 ```
 
+L1 composes selected Kit overlays and native integrations. Shared dependencies
+are resolved once; retained containers keep their original image. Generating
+L0/L1 Dockerfiles is an offline preview, not a complete resolved build context.
+
 ### Build Commands
 
 | Command | What it builds | When to use |
 |---------|---------------|-------------|
-| `terok project build <project>` | L2 only | Normal use (reuses L0/L1) |
+| `terok project build <project>` | Missing L0/L1 variants + L2 | Normal use (reuses current L0/L1) |
 | `terok project build <project> --refresh-agents` | L1 + L2 | Bust the agent-install cache |
 | `terok project build <project> --full-rebuild` | L0 + L1 + L2 (no cache) | Refresh base image + system packages |
 | `terok project build <project> --agents <list>\|all` | L1 (if missing) + L2 | One-shot override of which agents bake into L1 |

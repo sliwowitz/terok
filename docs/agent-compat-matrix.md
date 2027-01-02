@@ -6,7 +6,9 @@
 Last verified: 2026-07-04 (terok-side mechanisms, against the pinned
 terok-executor roster); upstream vendor behaviour last verified 2026-05-07.
 Re-verify quarterly and whenever an agent version update breaks the
-existing integration.
+existing integration. Kit composition and Codex ACP notes below were updated
+against local integration code on 2027-01-02; this is not a new verification
+of every vendor behavior in the table.
 
 Per-agent reference for permission control, instruction delivery, and ACP
 integration. See [Agent Permission Mode Architecture](developer.md#agent-permission-mode-architecture)
@@ -23,15 +25,16 @@ local LLM via OpenCode; Tier-3: Copilot.
 | Vibe | `--agent auto-approve` | `VIBE_BYPASS_TOOL_PERMISSIONS=true` | `bypass_tool_permissions = true` in TOML | `vibe-acp` (bundled) | `VIBE_BYPASS_TOOL_PERMISSIONS` env var |
 | Blablador | (inherits OpenCode) | `OPENCODE_CONFIG_CONTENT` | `"permission": {"*":"allow"}` in opencode.json | `blablador-acp` | inline config |
 | OpenCode | — | `OPENCODE_CONFIG_CONTENT` | `"permission": {"*":"allow"}` in opencode.json | `opencode acp` (native) | inline config |
-| Codex | `--yolo` | — | `approval_policy` + `sandbox_mode` in `~/.codex/config.toml` | `codex-acp` (npm) | `--yolo` CLI flag (no env var or managed config) |
+| Codex | `--yolo` | ACP `INITIAL_AGENT_MODE` | `approval_policy` + `sandbox_mode` in the Codex profile | Kit-declared `codex-acp` | CLI wrapper flags; initial ACP mode via native adapter |
 | Copilot | `--yolo` / `--allow-all` | `COPILOT_ALLOW_ALL=true` | — (unstable) | `copilot --acp` (native) | `COPILOT_ALLOW_ALL` env var |
 
 ### Design constraint: shared volumes
 
-`~/.claude/`, `~/.codex/`, `~/.vibe/`, `~/.config/opencode/` are shared
-volume mounts (for auth and session persistence). Config written there
-affects ALL tasks, not just the current one. Per-task permission mode
-MUST NOT use shared-volume config files.
+Profiles may be global, project-scoped or task-scoped; sealed isolation copies
+chosen backing privately. Shared profile writes affect other tasks using that
+backing, so task permission and routing state must not be written into shared
+preferences. The Codex Kit keeps installed files under `~/.codex` and uses
+`CODEX_HOME=/var/lib/terok/codex` for its profile.
 
 ### What terok uses
 
@@ -45,14 +48,15 @@ Every agent except Codex has a mechanism that is (a) per-container and
 | OpenCode | `OPENCODE_CONFIG_CONTENT` | avoids writing task permissions to shared settings |
 | Blablador | `OPENCODE_CONFIG_CONTENT` | inherits OpenCode's mechanism |
 | Copilot | `COPILOT_ALLOW_ALL=true` env var | env for `--allow-all-tools` (tools only, not paths/URLs) |
-| Codex | `--yolo` CLI flag (wrapper only) | no env var, no managed config in v0.114.0; only CLI flags work |
+| Codex | CLI wrapper flags; ACP `INITIAL_AGENT_MODE` and `CODEX_CONFIG` | Avoids rewriting shared preferences; publisher full-access defaults do not select task policy |
 
-When `TEROK_UNRESTRICTED` is unset: config files are not written and env
-vars are not set; agents use vendor defaults.
+When `TEROK_UNRESTRICTED` is unset, the native adapters do not enable their
+full-access overrides. The Codex Kit ACP adapter explicitly starts in
+`workspace-write`; other adapters retain their documented default policy.
 
-**Invariant**: a container's permission mode is set at creation and never
-changes during its lifetime. Podman container env vars are immutable, and
-the init script re-reads them on every start — no stale state is possible.
+The container's native permission choice is set at creation and re-read on
+start. An ACP adapter can additionally expose session-mode choices to the
+editor; its initial mode is not a permanent ban on later protocol requests.
 
 ## Instruction Delivery
 
@@ -61,7 +65,7 @@ the init script re-reads them on every start — no stale state is possible.
 | Claude | `--append-system-prompt` (wrapper) | ACP: same flag via `terok-claude-acp` wrapper |
 | Vibe | `AGENTS.md` / `VIBE.md` in workspace | ACP: per-task `VIBE_HOME` overlay with `AGENTS.md` |
 | OpenCode | `instructions` array in opencode.json | Injected by terok on host |
-| Codex | `-c model_instructions_file` (wrapper) | ACP: same flag via `terok-codex-acp` wrapper |
+| Codex | `-c model_instructions_file` (wrapper) | ACP: `model_instructions_file` inside `CODEX_CONFIG` via `terok-codex-acp` |
 | Copilot | `AGENTS.md` in workspace | ACP: `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` (best-effort, upstream unstable) |
 
 ## Agent-Specific Notes
@@ -94,11 +98,13 @@ including on the `blablador-acp` path.
 
 ### Codex
 
-No env var or managed config (`/etc/codex/`) for permissions in v0.114.0.
-`~/.codex/config.toml` is a shared volume — unusable for per-task control.
-Only `--yolo` CLI flag works, injected by the shell wrapper. This means
-Codex permissions only apply via CLI wrappers, not ACP. `codex-acp`
-accepts `-c key=value` overrides which could be used at ACP spawn time.
+The Kit ACP command passes through `terok-codex-acp` without rewriting its
+argv. Native integration sets `INITIAL_AGENT_MODE` to `workspace-write` or
+`agent-full-access` from the task policy, and supplies instructions/provider
+selection through `CODEX_CONFIG`. The installed Codex shim applies task-private
+broker routing to both CLI and ACP app-server invocations. Shared preferences
+are not overwritten by those per-task choices. Retained older containers keep
+their installed adapters until recreated.
 
 #### Synthetic auth.json — required JWT claims
 

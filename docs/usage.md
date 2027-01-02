@@ -429,52 +429,47 @@ A Docker snippet is set per project only: `config.yml` refuses
 In the TUI, **Shift+S** on the project details screen edits the snippet —
 see [Editing Configuration in the TUI](#editing-configuration-in-the-tui).
 
-### Image account and experimental Kits
+### Image account and Kit composition
+
+Agent and tool selections are Kit definitions composed by terok-executor onto
+terok's native workload. Select their names through `image.agents`; there is no
+separate `image.kit` setting or experimental opt-in for Kit execution.
 
 `image.user` selects the guest account throughout L0, L1 and L2, including
-host-side login images. Leave it unset to use the supported base image's account
-(or `dev` when the base has no known account). A name uses `/home/<name>` and
-UID/GID 1000; custom bases can declare all four facts:
+host-side login images. The default is `agent` at `/home/agent`, UID/GID 1000.
+The bundled published agent Kits require this identity. A compatible local Kit
+can use another account; custom bases can declare all four facts:
 
 ```yaml
 image:
   user: {name: worker, home: /home/worker, uid: 1000, gid: 1000}
 ```
 
-The build checks the account; it does not infer a host username or rewrite
-another user's IDs. The project snippet runs as root, then L2 verifies the
-chosen name, home, UID and primary GID before returning to that account.
+This account override requires compatible selected Kits; it cannot change the
+hardcoded account expected by an upstream image. The build checks the account,
+not the host username. The project snippet runs as root, then L2 verifies the
+chosen identity before returning to that account.
 
-The experimental Kit path selects upstream software while retaining terok's
-project/task infrastructure:
+A focused Codex project can use:
 
 ```yaml
 project:
   id: kit-codex
   security_class: online
 image:
-  kit: codex                    # bundled selection, or ./kits/my-kit.yaml
   agents: codex
-# Project Git setup is optional; an explicit workspace is used as-is.
+profiles:
+  scope: project
+skills:
+  scope: all
+  access: readonly
 gate:
   enabled: false
 default_agent: codex
 ```
 
-The Codex Kit uses `agent` with home `/home/agent`. If global `image.user`
-selects another account, add `user: null` to this project's `image:` section.
-A Kit supplements the native `image.agents` selection: the default `all` still
-installs the other agents; `agents: codex` keeps this example focused.
-
-Set `experimental: true` in global `config.yml`, or use `--experimental` when
-building and running. Existing Kit images and retained Kit containers still
-require the opt-in; merely reading project configuration or previewing its
-Dockerfiles does not. This prototype runs under **terok's security model**, not
-an assertion of Docker Sandbox containment equivalence.
-
-Save the example as `~/.config/terok/projects/kit-codex/project.yml`. With
-the host set up and experimental mode enabled, try it in a **disposable
-checkout**:
+Save it as `~/.config/terok/projects/kit-codex/project.yml`. After host setup,
+try it in a disposable checkout:
 
 ```bash
 terok project build kit-codex
@@ -483,27 +478,42 @@ terok task run kit-codex --workspace "$PWD" --no-attach
 terok acp list kit-codex
 ```
 
-For subscription login, also set `agent.codex.allow_oauth: true` in global
-`config.yml`. Use `terok auth codex --project kit-codex --device-auth` on
-a headless host. No real-token exposure option is required. The Kit supplies
-the CLI and ACP binaries; terok supplies the broker, task policy, instructions,
-session tracking and shared Codex profile. The agent can write through the
-[explicit workspace bind](shared-dirs.md#operator-owned-workspace-and-additional-binds)
-even in sealed mode. Omit it for an independent workspace; with Gate off this
-starts empty. See [Kit ACP attach](#experimental-kit-acp-attach) for editor setup.
+Provider-specific OAuth opt-ins are separate from Kit execution. For Codex
+subscription login, enable `agent.codex.allow_oauth` and its required
+experimental opt-in in global configuration. Use
+`terok auth codex --project kit-codex --device-auth` on a headless host. No
+real-token exposure option is required.
 
-Use only trusted additive Kit mixins. Their programs run in the guest, and
-install hooks may request guest root. Check build and launch warnings:
-terok can allow a host and port but cannot enforce HTTP paths or methods,
-separate install traffic from runtime traffic, or honor every Kit denial.
-Unsupported optional capabilities are skipped, not silently granted. Required
-capabilities outside the supported subset can prevent a build.
+The Kit supplies software and declarations; terok supplies the broker, task
+policy, instructions and native integrations. Stock hook adaptations prevent
+publisher setup from overwriting shared preferences or selecting unrelated
+proxy services. Codex keeps its installed files under `~/.codex` and uses
+`CODEX_HOME=/var/lib/terok/codex` for its profile, with task-private routing and
+daemon state. See [profile and skills scope](shared-dirs.md#shared-agent-configuration-directories)
+and [Kit ACP attach](#kit-acp-attach).
 
-Project Kit file paths resolve relative to the project directory. Global
-`image.user` and `image.kit` are defaults (and apply to host-wide logins); use
-absolute or `~/...` Kit paths globally. Explicit project `user: null` or
-`kit: null` clears that inherited default. Previews never resolve registry
-metadata; actual builds pin and compose the selected content.
+The explicit workspace bind remains live even in sealed mode. Omit it for an
+independent workspace; with Gate off this starts empty. Kit execution follows
+**terok's security model**, not a claim of Docker Sandbox containment parity:
+network allow-host requests can be honored, but HTTP methods/paths, denial
+rules and install/runtime phase isolation are not enforced. Warnings identify
+these gaps. Unsupported optional requests are skipped; unsupported required
+requests fail. Unknown credential providers do not become authenticated merely
+because a Kit requests them.
+
+Multiple selected definitions share one dependency graph. Common immutable
+published mixins are installed once when arguments agree; contradictory
+arguments, provider collisions and unmet requirements fail. Local definitions
+may contribute ordinary companion Dockerfiles ending in `FROM scratch`, with
+inputs in an isolated `<stem>.context/` directory. Alternate build frontends
+are unsupported. The host-owned roster metadata adds terok behavior; imported
+publishers cannot assign host paths or grant themselves native provider access.
+
+`image.user` in global configuration is a default; project `user: null` restores
+the standard guest. L0/L1 generation is an offline preview, not a registry
+resolution or self-contained build context. Actual builds resolve and stage
+selected content. Existing containers retain their image and launch bindings;
+recreate them to adopt a rebuilt image or a changed profile policy.
 
 ### Step 4: Generate Dockerfiles
 
@@ -514,10 +524,10 @@ terok project generate myproj
 ### Step 5: Build Images
 
 ```bash
-# Build only L2 project images (fast, reuses existing L0/L1 layers)
+# Reuse current L0/L1 variants, build missing variants and the project layer
 terok project build myproj
 
-# Refresh just the agent-install layers (cache bust from the AGENT_CACHE_BUST point)
+# Refresh selected Kit content and the agent layer
 terok project build myproj --refresh-agents
 
 # Rebuild from L0 (no cache) (includes base image pull and system packages)
@@ -525,15 +535,15 @@ terok project build myproj --full-rebuild
 
 # Pick which agents get baked into L1 for this build (one-shot override)
 terok project build myproj --agents claude,codex
-terok project build myproj --agents all
+terok project build myproj --agents vibe,gh
 
 # Optional: build a dev image from L0 as well
 terok project build myproj --dev
 ```
 
 Build modes:
-- **Default** (`build`): Only rebuilds L2 project images, reuses existing L0/L1. Use for project config changes.
-- **`--refresh-agents`**: Rebuilds L1+L2 and cache-busts the per-agent install layers, leaving the system-package layer intact. Use when an agent CLI has a new release.
+- **Default** (`build`): Reuses current L0/L1 variants, builds missing variants and rebuilds L2. Use for project config changes.
+- **`--refresh-agents`**: Resolves selected Kits again and rebuilds L1+L2, including local overlays. Digest-pinned sources stay pinned; update their definition to select a new version.
 - **`--full-rebuild`**: Rebuilds L0+L1+L2 with `--no-cache --pull=always`. Use when the base image or system packages need updating.
 - **`--agents <list>|all`**: One-shot override of the agent selection for this build. Does not modify `project.yml`.
 
@@ -560,7 +570,7 @@ launch after the other client has started.
 
 ### Choosing which agents to bake in
 
-The L1 (agent) image can be built with a subset of the roster instead of "everything". The selection flows from (narrowest wins):
+The L1 (agent) image composes the selected roster Kits instead of baking in "everything". The selection flows from (narrowest wins):
 
 1. **Per-build CLI override** — `terok project build --agents claude,codex` (above).
 2. **Per-project default** — `project.yml`:
@@ -571,12 +581,46 @@ The L1 (agent) image can be built with a subset of the roster instead of "everyt
 3. **Global default** — `~/.config/terok/config.yml`:
    ```yaml
    image:
-     agents: "all"   # default for every project that doesn't set its own
+     agents: "claude,gh"   # applies to projects without their own selection
    ```
+
+Without an explicit selection the current default is `all`. This expands the
+local catalog's default entries, not everything in a remote registry. Use an
+explicit list to keep your image independent of additions to the catalog.
 
 Different selections produce different L1 image tags (`terok-l1-cli:<base>-claude-codex`, `...-gh-glab`, ...) so multiple selections can coexist in the local image store. The OCI label `ai.terok.agents` on each L1 image records the exact selection for introspection; inside the container the same list is in `/etc/terok/installed.env` and the `hilfe` banner filters its output to match.
 
-Transitive dependencies are expanded automatically — picking `blablador` or `kisski` also pulls in `opencode`.
+Native selection dependencies are expanded automatically — picking `blablador` or `kisski` also pulls in `opencode`. Kit dependencies then resolve as a closed set: a missing provider is an error, not an instruction to install arbitrary software.
+
+### Custom agent and tool Kits
+
+Place complete local definitions in
+`~/.config/terok/agent/agents/<name>.yaml` (under `$XDG_CONFIG_HOME` when set),
+then select `<name>` in `image.agents`. For example, `project-guide.yaml` can
+contribute instructions without installing software:
+
+```yaml
+schemaVersion: "3"
+kind: mixin
+displayName: Project guidance
+capabilities:
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      content: Run the project's documented checks before handing work back.
+```
+
+Select it alongside an agent with `image.agents: "claude,project-guide"`.
+Content-only additions are not automatically included by `all`. A set may
+instead select published mixins with `kits:` references, or a mixin may use a
+companion `<name>.dockerfile` and isolated `<name>.context/` build inputs.
+
+A file matching a bundled name replaces that name's content definition,
+not individual entries in its `kits:` list. Omitted native agent/profile
+contributions retain the bundled integration; explicitly supplied
+`ai.terok/agent@1` and `ai.terok/profile@1` capabilities replace their respective
+contribution as a whole. A new arbitrary Kit can supply tools, hooks, storage,
+skills, context and ACP without teaching terok a new agent's headless CLI.
+Legacy roster-shaped agent files must be converted to Kit definitions.
 
 ### Custom LLM endpoint providers
 
@@ -1007,8 +1051,10 @@ vault could not be read.
 - Press **s** on a project to preview and confirm a
   [sharing policy](shared-dirs.md#shared-agent-configuration-directories).
   It applies to the whole project, not just the highlighted provider.
-  Choose `project` for separate folders **and** logins, or `shared-login`
-  for separate folders with shared vault logins. The default is `shared`.
+  Without an explicit `profiles.scope`, choose `project` for separate folders
+  **and** logins, or `shared-login` for separate folders with shared vault
+  logins. The default is `shared`. An explicit profile scope chooses folder
+  backing independently; this policy still controls vault logins.
 - Press **i** to [import an OpenCode config](#opencode-config-import)
   for the selected row, **r** to refresh or **Esc** to return.
 
@@ -1346,7 +1392,7 @@ services:
 
 ### Native Claude Agents and MCPs
 
-Sub-agents, skills, and MCP servers are managed natively by Claude — terok
+Sub-agents and MCP servers are managed natively by Claude — terok
 does not own a sub-agent abstraction of its own and does not inject any
 `--agents` flag. Drop your definitions into the Claude config mount of the
 project (`terok agents dir claude --project <name>` prints its path) and Claude
@@ -1361,6 +1407,9 @@ discovers them on its own, exactly as it would outside a container:
 
 Any extra flags you pass to the in-container `claude` command are forwarded
 straight through, so per-invocation customization needs no terok support.
+
+Kit skill destinations also receive the enabled [host skills stores](shared-dirs.md#shared-skills)
+and bundled skills. Claude still interprets and runs those skills itself.
 
 Run `terok config paths` to see the actual paths on your system.
 
@@ -1661,10 +1710,12 @@ terok project derive myproj myproj-v2
 
 ### OpenCode Config Import
 
-Import into the current OpenCode 2 mount. Without `--project`, the target
-is host-wide. With a project, `shared-login` and `project` use the project's
-own folders; `shared` asks before replacing the host-wide file. Both commands
-target the current layout. Rebuild older images to use the imported config.
+Import into the current OpenCode 2 profile layout. Without `--project`, the
+target is host-wide. With a project, explicit global/project profile scope
+chooses that backing; an omitted scope follows `credentials.scope`. A global
+target asks before replacing the host-wide file. With task-scoped profiles,
+maintenance still addresses the credential-scope folders, not an arbitrary
+task's private profile. Rebuild older images to use the current layout.
 
 ```bash
 terok config import-opencode /path/to/opencode.json
@@ -2246,7 +2297,10 @@ launch:
 
 ---
 
-## Experimental Kit ACP attach
+## Kit ACP attach
+
+The ACP command retains its own experimental opt-in; Kit builds and ordinary
+task execution do not require it.
 
 Attach an ACP editor to an **existing running Kit task**:
 
@@ -2283,8 +2337,8 @@ not clickable host file edits.
 
 The connection uses stdio without a TTY, keeps diagnostics on stderr, and
 returns the adapter's exit status. Disconnecting or terminating the connection
-does not stop or delete the task. This remains experimental Kit execution
-under terok's security model, not a claim of Kit security conformance.
+does not stop or delete the task. Execution follows terok's security model,
+not a claim of Kit security conformance.
 
 ---
 

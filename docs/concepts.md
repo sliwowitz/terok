@@ -471,20 +471,22 @@ for sealed tasks.
 
 ### Global shared directories
 
-These are shared by **all tasks across all projects** and contain
-agent settings, memories, and *phantom* credential markers:
+Tasks selecting global profile backing share these directories across
+projects, except when sealed isolation takes private copies. They contain
+agent settings and client-managed state:
 
 ```text
 ~/.local/share/terok/sandbox-live/mounts/
-├── _claude-config/    → /home/dev/.claude      (Claude Code)
-├── _codex-config/     → /home/dev/.codex       (Codex)
-├── _vibe-config/      → /home/dev/.vibe        (Mistral Vibe)
-├── _gh-config/        → /home/dev/.config/gh   (GitHub CLI)
+├── _claude-config/    → /home/agent/.claude      (Claude Code)
+├── _codex-config/     → /var/lib/terok/codex       (Codex)
+├── _vibe-config/      → /home/agent/.vibe        (Mistral Vibe)
+├── _gh-config/        → /home/agent/.config/gh   (GitHub CLI)
 └── ...
 ```
 
 These directories persist across container restarts and task
-recreation. After `terok auth <provider>`, future tasks have brokered
+recreation. `profiles.scope: project` or `task` chooses narrower backing
+without changing vault scope; [skills have their own stores and access policy](shared-dirs.md#shared-skills). After `terok auth <provider>`, future tasks have brokered
 authenticated access via the vault — the real credentials live in the
 vault DB on the host, never in these mounts. The credential file
 inside each shared dir holds only a phantom marker; the token broker

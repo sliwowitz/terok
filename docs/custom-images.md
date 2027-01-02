@@ -16,7 +16,7 @@ images on top (see [Container Layers](container-layers.md)):
   sudo, ripgrep, vim, tmux, socat, locales/tzdata), prepares the
   selected guest account with passwordless sudo, and stages terok's
   in-container scripts (`init-ssh-and-repo.sh` and friends).
-- **L1** (`FROM` L0) installs selected agents and optional Kit mixins.
+- **L1** (`FROM` L0) composes the selected agent and tool Kit overlays.
 - **L2** (`FROM` L1) applies project specifics, including your custom
   Dockerfile snippet.
 
@@ -24,7 +24,7 @@ Because the terok layers are always built on top, **you never need to
 copy terok's init scripts or replicate its setup in a custom image** —
 every base gets them automatically.  Equally, there is no supported way
 to replace the L0/L1 definitions themselves; the customization points
-are the base underneath, [guest and Kit choices](usage.md#image-account-and-experimental-kits)
+are the base underneath, [guest and Kit choices](usage.md#image-account-and-kit-composition)
 and the snippet on top.
 
 ## Package-family autodetection
@@ -69,9 +69,10 @@ be forced the other way (rarely useful, but defined).
 - glibc — the locale setup expects it (musl-based images like Alpine
   are out, which the package-manager rule already implies).
 
-L0 keeps known base accounts (for example `ubuntu` on `ubuntu:24.04` and
-`podman` on `quay.io/podman/stable`). Otherwise it defaults to `dev` at
-UID/GID 1000. For a custom image with an existing user, name it explicitly:
+L0 defaults to `agent` at `/home/agent`, UID/GID 1000. A known base account
+can be adapted to that identity; an unrelated UID occupant is not silently
+renamed. The bundled published agent Kits require the default identity. For
+a custom image and compatible local Kit selection, name its account explicitly:
 
 ```yaml
 image:

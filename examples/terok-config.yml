@@ -51,6 +51,27 @@ git:
 # Valid values: codex, claude, mistral
 # default_agent: claude
 
+# Agent/tool Kits compose into the native image; there is no image.kit switch.
+# Published agent Kits use the default agent account at /home/agent (UID/GID 1000).
+# image:
+#   agents: "claude,codex,gh"      # or "all"
+#   user: agent
+
+# Profile backing is independent of vault credentials; project.yml can override.
+# Omitted scope preserves the credentials.scope-derived default:
+# shared -> global profiles; shared-login/project -> project profiles.
+# profiles:
+#   scope: project                # global | project | task
+# Task profiles live under <task dir>/profiles; choosing a new scope does not
+# copy or move existing preferences. Sealed isolation still copies privately.
+
+# Skills are additive across stores, with duplicate names rejected.
+# Host stores: <global mounts>/skills, <project mounts>/skills, <task dir>/skills.
+# Bundled Kit skills remain available even when host access is off.
+# skills:
+#   scope: all                    # all | global | project | task (default all)
+#   access: readonly              # off | readonly | readwrite (default readonly)
+
 # Per-container services (sandbox-owned; a project's own services: section
 # overrides these for its tasks).
 # services:
@@ -100,7 +121,7 @@ tui:
 
 # Agent configuration
 # -----------------------------------------------------------------
-# Native Claude handles sub-agents, skills, and MCPs — terok does not own a
+# Native Claude handles sub-agents and MCPs — terok does not own a
 # sub-agent abstraction of its own and injects no --agents flag:
 #   - Global agents:  ~/.claude/agents/        (available to all projects)
 #   - Global MCPs:    ~/.claude/settings.json  (mcpServers section)
@@ -112,6 +133,8 @@ tui:
 # own. Extra flags passed to the in-container `claude` command pass straight
 # through.
 #
+# Skills also arrive through the enabled Kit discovery destinations and host
+# stores configured above; the agent decides how to use them.
 # Run `terok config` to see the actual paths on your system.
 
 # Note: GPU passthrough is a per-project opt-in only. Configure it in

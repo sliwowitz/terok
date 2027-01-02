@@ -95,19 +95,21 @@ share and treat files there as untrusted.
 ## Inspecting effective defaults
 
 `terok config resolved <project>` and the TUI project detail panel show the
-configured Kit, vault login scope, native profile source, storage isolation and
+vault login scope, profile and skills scopes, storage isolation and
 explicit live bindings. These are **new-task defaults**, not a claim about a
 retained container: its saved workspace and bind grants can differ.
 
-`shared-login` keeps native profiles in this project while using the host-wide
-vault account. This is separate from task isolation. With `shared` isolation,
-profile mounts are live read/write among tasks using that scope. With `sealed`,
-each container gets a writable snapshot at creation, not a blank profile.
-Container changes survive stop/start, but recreation discards them and takes a
-new copy; there is no profile write-back. Explicit operator binds are listed
+Vault scope and profile scope are independent. If `profiles.scope` is omitted,
+`credentials.scope: shared` retains host-wide profiles; `shared-login` and
+`project` retain project profiles. An explicit `profiles.scope` selects global,
+project or task backing without moving vault credentials.
+
+With shared isolation, profile mounts are live read/write at the chosen scope.
+With `sealed`, each container gets a writable snapshot at creation, not a blank
+profile. Container changes survive stop/start, but recreation takes a fresh copy
+of backing; there is no profile write-back. Explicit operator binds are listed
 separately because they stay live even when sealed. Exposed OAuth opt-ins are
-also shown separately: those file-based logins follow the profile folder, not
-the vault namespace.
+also separate: those file-based logins follow profile folders, not vault scope.
 
 Kit-requested storage is determined by the built image. It also follows terok
 isolation; sealed copies do not promise the Kit's sharing or persistence across
@@ -115,32 +117,56 @@ recreation. This summary does not resolve a Kit or read credentials.
 
 ## Shared Agent Configuration Directories
 
-Native profiles are mounted into shared tasks or copied into sealed tasks
-so that agents and tools find their config on startup. They are created automatically
-on first task launch.  `credentials.scope` in `project.yml` selects which
-directories the project's tasks mount and which logins they use:
+Profiles contain agent preferences and client-managed state. They are mounted
+into shared tasks or copied into sealed tasks, and created on first use.
+Configure their backing independently of credentials:
 
-| `credentials.scope` | Agent directories | Vault logins | Exposed OAuth logins |
-|---|---|---|---|
-| `shared` (default) | host-wide, `<sandbox_live_dir>/mounts` (override via `TEROK_SANDBOX_LIVE_DIR`) | host-wide | host-wide |
-| `project` | private, `<project dir>/mounts` | private | private |
-| `shared-login` | private, `<project dir>/mounts` | host-wide | private |
+```yaml
+profiles:
+  scope: project               # global | project | task
+skills:
+  scope: all                   # all | global | project | task
+  access: readonly             # off | readonly | readwrite
+```
 
-A task can write to these directories, and the agents of later tasks read
-settings, skills and history from them.  With directories of its own, a project
-keeps that among its own tasks.  With `shared`, it reaches the agents of every
-other `shared` project.  A sealed task gets a copy of the directories, so what
-it writes reaches no other task.
+| `profiles.scope` | Profile backing | Who shares it in shared isolation? |
+|---|---|---|
+| `global` | `<global mounts>` (`<sandbox_live_dir>/mounts` by default) | Tasks selecting the global scope |
+| `project` | `<project dir>/mounts` | Tasks in this project |
+| `task` | `<task dir>/profiles` | This task only |
 
-To separate folders without changing vault logins, switch from `shared` to
-`shared-login` in the [login matrix](usage.md#agent-folders-and-logins)
-or in `project.yml`. A container keeps the
-directories that it was created with: recreate the CLI and Toad tasks
-(`terok task restart <project> <task> --recreate`), and start new headless ones.
-The new directories start without the history, settings and skills of the
-host-wide ones.  Copy what the project needs: `terok agents dir claude --project
-<name>` prints where it goes, `terok agents dir claude` where the host-wide one
-is. Vault logins still work. For a separate vault login too, choose `project`
+When `profiles.scope` is omitted, existing `credentials.scope` values keep
+their previous profile locations:
+
+| `credentials.scope` | Default profile scope | Vault logins |
+|---|---|---|
+| `shared` (default) | `global` | Host-wide |
+| `shared-login` | `project` | Host-wide |
+| `project` | `project` | This project |
+
+An explicit profile scope does not alter the vault column. There is still no
+`credentials.scope: task`; task-local profiles are not task-local vault accounts.
+Scopes choose directories, not automatic inheritance: selecting project or task
+profiles does not copy preferences from global profiles. Sealed mode separately
+copies the selected backing without write-back.
+
+Ordinary profile changes are visible to other tasks sharing that backing.
+Brokered credential files, task-specific routes and daemon controls remain
+private adaptations, not a reason to stop sharing all preferences or history.
+The runtime does not classify every file an agent may create as settings,
+memory or session data.
+
+`image.agents` selects software, not access to data. A task may still mount
+unversioned profile folders for tools not installed in its image. Use
+`profiles.scope: task` to avoid mounting other tasks' profiles. Vault access
+is a separate choice and applies to the whole task.
+
+Changing scope does not move or delete existing data. Recreate CLI and Toad
+containers (`terok task restart <project> <task> --recreate`) and start new
+headless tasks to use the new backing. Copy only the state you intend to share.
+`terok agents dir claude --project <name>` shows the project-selected profile
+location when it is not task-specific; the task directory identifies task
+backing. For separate vault credentials, choose `credentials.scope: project`
 and authenticate with `terok auth <provider> --project <name>`.
 
 An exposed login (`agent.<name>.expose_oauth_token`, for Claude and Codex) is a
@@ -148,10 +174,16 @@ file in the agent directories, not in the vault.  The agent reads and renews it
 there, and the firewall allows the provider's hosts for it.  The agent starts
 in a task whose directories hold no login yet, and asks for one itself.
 
-- With `shared`, all tasks use the one host-wide directory and the one login in it.
+- With global profiles, participating tasks use the host-wide directory and its exposed login.
 - A project with its own directories needs its own exposed OAuth login:
   `terok auth <name> --project <project>`. It can still use a vaulted API key
   instead. With `project`, a launch stops if there are no logins at all.
+- In a private task profile, host or project file logins are not copied.
+  Host authentication for that project writes only to the vault. To use
+  exposed OAuth, sign in inside the task instead. Project-level profile
+  imports and `terok agents dir --project` need a shared backing directory
+  and refuse this scope rather than falling back to the global store.
+  A sealed task has no write-back to its host profile.
 
 `terok vault clean` leaves intentionally exposed logins in place. To clean
 accidental leaks in private folders, use
@@ -161,47 +193,74 @@ accidental leaks in private folders, use
 > vault credential store (`~/.local/share/terok/vault/`) since containers have
 > read-write access to mounts and could potentially poison them.
 
-The native examples below use `/home/dev`; substitute the selected guest's
-home. For the [Codex Kit](usage.md#image-account-and-experimental-kits),
-`_codex-config` instead backs `CODEX_HOME=/var/lib/terok/codex`. Mounting
+The examples below use the default guest home `/home/agent`; substitute a
+compatible selected guest's home. The [Codex Kit](usage.md#image-account-and-kit-composition)
+uses `_codex-config` to back `CODEX_HOME=/var/lib/terok/codex`. Mounting
 over `~/.codex` would hide the installed CLI. Preferences and history use the
 usual profile scope, but daemon directories, package cache, brokered login
 snapshot and endpoint configuration are private to each task.
 
 | Host Dir | Container Mount | Purpose |
 |----------|----------------|---------|
-| `_codex-config` | `/home/dev/.codex` | Native Codex profile |
-| `_claude-config` | `/home/dev/.claude` | Claude Code credentials (`CLAUDE_CONFIG_DIR` is set) |
-| `_vibe-config` | `/home/dev/.vibe` | Mistral Vibe credentials |
-| `_blablador-config` | `/home/dev/.blablador` | Blablador credentials (OpenCode 2 provider config is task-local) |
-| `_opencode-config.g1` | `/home/dev/.config/opencode` | OpenCode 2 config (use `terok config import-opencode`) |
-| `_opencode-data.g1` | `/home/dev/.local/share/opencode` | OpenCode 2 data, including history (shared by Blablador and plain OpenCode) |
-| `_opencode-state.g1` | `/home/dev/.local/state` | OpenCode 2 state (shared by both) |
-| `_gh-config` | `/home/dev/.config/gh` | GitHub CLI config |
-| `_glab-config` | `/home/dev/.config/glab-cli` | GitLab CLI config |
-| `_pi-config` | `/home/dev/.pi` | Pi credentials |
-| `_toad-config` | `/home/dev/.config/toad` | Toad config |
-| `_coderabbit-config` | `/home/dev/.coderabbit` | CodeRabbit credentials |
-| `_sonar-config` | `/home/dev/.sonar` | Sonar credentials |
-| `_kisski-config` | `/home/dev/.kisski` | KISSKI (OpenCode provider) config |
-| `_openrouter-config` | `/home/dev/.openrouter` | OpenRouter (OpenCode provider) config |
+| `_codex-config` | `/var/lib/terok/codex` | Codex preferences and history |
+| `_claude-config` | `/home/agent/.claude` | Claude Code credentials (`CLAUDE_CONFIG_DIR` is set) |
+| `_vibe-config` | `/home/agent/.vibe` | Mistral Vibe credentials |
+| `_blablador-config` | `/home/agent/.blablador` | Blablador credentials (OpenCode 2 provider config is task-local) |
+| `_opencode-config.g1` | `/home/agent/.config/opencode` | OpenCode 2 config (use `terok config import-opencode`) |
+| `_opencode-data.g1` | `/home/agent/.local/share/opencode` | OpenCode 2 data, including history (shared by Blablador and plain OpenCode) |
+| `_opencode-state.g1` | `/home/agent/.local/state` | OpenCode 2 state (shared by both) |
+| `_gh-config` | `/home/agent/.config/gh` | GitHub CLI config |
+| `_glab-config` | `/home/agent/.config/glab-cli` | GitLab CLI config |
+| `_pi-config` | `/home/agent/.pi` | Pi credentials |
+| `_toad-config` | `/home/agent/.config/toad` | Toad config |
+| `_coderabbit-config` | `/home/agent/.coderabbit` | CodeRabbit credentials |
+| `_sonar-config` | `/home/agent/.sonar` | Sonar credentials |
+| `_kisski-config` | `/home/agent/.kisski` | KISSKI (OpenCode provider) config |
+| `_openrouter-config` | `/home/agent/.openrouter` | OpenRouter (OpenCode provider) config |
 
-The table follows terok-executor's agent roster — new roster entries get a
-`_<name>-config` mount automatically.  All shared dirs use `:z` (shared
-SELinux label); the workspace uses `:Z` (private label).
+The table follows terok-executor's native profile contributions. A content-only
+Kit does not automatically receive a profile mount. Managed shared profiles use
+`:z` (shared SELinux label); the managed workspace uses `:Z` (private label).
 
 > **Note:** SSH keys are **not** mounted into containers.  The vault's
 > SSH signer answers signing requests over the per-container socket (TCP
 > in `services.mode: tcp`) — private keys never enter the container.
 > See `terok project ssh-init` for key generation.
 
+### Shared skills
+
+`skills.scope` defaults to `all`, combining the available stores below. Select
+`global`, `project` or `task` to expose only that store. This is additive
+composition, not an override chain: duplicate skill names across stores or a
+collision with a selected bundled skill fail instead of silently choosing one.
+
+| Store | Host directory |
+|---|---|
+| Global | `<global mounts>/skills` |
+| Project | `<project mounts>/skills` |
+| Task | `<task dir>/skills` |
+
+`skills.access` defaults to `readonly`. `readwrite` allows writes only when the
+Kit also requests them; `off` disables host-store exposure. Missing or empty
+stores are not errors. Each declared agent discovery directory receives the
+selected skills. Image-bundled skills remain available independently of host
+sharing. Skills are agent input, not trusted host instructions. Store roots and
+entries must not be symlinks.
+
+A sessions Kit is a separate add-on, not synonymous with a skills or profile
+scope. Some upstream session hooks link broad data directories, including
+skills or authentication-shaped files. The current native integration refuses
+sessions Kits with shared profiles; use task-scoped profiles for compatible
+combinations. The stock Codex sessions Kit is refused with the managed Codex
+runtime home rather than silently persisting the wrong directory.
+
 ### Storage generations
 
 An image records the shared mount layout for each installed agent. The
 generation identifies a set of directories, not an agent version. Generation
 zero uses the original host names, including for images without a storage
-label. Later generations append `.gN` under the global or project-private
-mounts directory. Paths inside the container stay the same.
+label. Later generations append `.gN` under the selected global, project or
+task profile root. Paths inside the container stay the same.
 
 OpenCode is the first agent to use this layout. A refreshed image uses the
 `.g1` directories above. Older images still use `_opencode-config`,
@@ -276,14 +335,14 @@ Agent email addresses are GitHub-recognized and display with avatars in commit h
 ## Quick Reference
 
 ```text
-/workspace                    ← <sandbox_live_dir>/tasks/<project>/<task>/workspace-dangerous:Z
-/home/dev/.codex              ← <mounts_dir>/_codex-config:z
-/home/dev/.claude             ← <mounts_dir>/_claude-config:z
-/home/dev/.vibe               ← <mounts_dir>/_vibe-config:z
-/home/dev/.blablador          ← <mounts_dir>/_blablador-config:z
-/home/dev/.config/opencode    ← <mounts_dir>/_opencode-config.g1:z
-/home/dev/.local/share/opencode ← <mounts_dir>/_opencode-data.g1:z
-/home/dev/.local/state        ← <mounts_dir>/_opencode-state.g1:z
+/workspace                        ← <sandbox_live_dir>/tasks/<project>/<task>/workspace-dangerous:Z
+/var/lib/terok/codex              ← <mounts_dir>/_codex-config:z
+/home/agent/.claude               ← <mounts_dir>/_claude-config:z
+/home/agent/.vibe                 ← <mounts_dir>/_vibe-config:z
+/home/agent/.blablador            ← <mounts_dir>/_blablador-config:z
+/home/agent/.config/opencode      ← <mounts_dir>/_opencode-config.g1:z
+/home/agent/.local/share/opencode ← <mounts_dir>/_opencode-data.g1:z
+/home/agent/.local/state          ← <mounts_dir>/_opencode-state.g1:z
 (… one <mounts_dir>/_<name>-config mount per further roster entry)
 ```
 

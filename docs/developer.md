@@ -126,14 +126,18 @@ terok builds project containers in three layers:
 | Layer | Image tag | Built by | Purpose |
 |-------|-----------|----------|---------|
 | L0 | `terok-l0:<base-tag>` | terok-executor | Development base, tooling and guest identity |
-| L1 | `terok-l1-cli:<base-tag>[-<agents>]` | terok-executor | Native agent integrations, installers and experimental Kit mixins |
+| L1 | `terok-l1-cli:<base-tag>[-<agents>]` | terok-executor | Selected Kit overlays and native agent integrations |
 | L2 | `<project>:l2-cli` | terok | Project-specific config and user snippet |
 
 L0/L1 are project-agnostic and cache well; L2 is the thin per-project
 layer.  The unsuffixed L1 tag is a *default alias* pointing at the last
 build of the user's configured default agent selection; explicit
 selections get a sorted `-a-b-c` suffix so they coexist in the image
-store. Guest and Kit variants include an additional digest in their tags.
+store. Guest identity and local Kit inputs contribute an additional digest to their tags.
+L0/L1 generation is offline; actual builds resolve the selected content and
+stage local companion recipes. The trusted local Kit capabilities
+`ai.terok/agent@1` and `ai.terok/profile@1` supply native metadata, while
+published standard capabilities supply lifecycle, ACP, storage, skills and context.
 Dockerfile templates live in terok-executor
 (`l0.dev.Dockerfile.template`, `l1.agent-cli.Dockerfile.template`) and
 terok (`l2.project.Dockerfile.template`); rebuild staleness is detected
@@ -230,7 +234,7 @@ vault's SSH signer serves them (see below).
 | `PROJECT_NAME` | terok | Project name from config |
 | `TASK_ID` | executor | Task identifier |
 | `REPO_ROOT` | executor | `/workspace` — init script clone target |
-| `CLAUDE_CONFIG_DIR` | executor | `/home/dev/.claude` |
+| `CLAUDE_CONFIG_DIR` | executor | `$HOME/.claude` (default `/home/agent/.claude`) |
 | `TEROK_GIT_AUTHORSHIP` | executor | Maps human/agent identities onto git author/committer (terok's default: `agent-human`) |
 | `HUMAN_GIT_NAME` / `HUMAN_GIT_EMAIL` | executor | Human git identity (from terok config or host git config) |
 | `TEROK_UNRESTRICTED` | executor | `1` when the task runs unrestricted (see permission modes) |
