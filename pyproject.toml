@@ -45,9 +45,9 @@ dependencies = [
     "unique-namer~=1.6",
     "textual-serve~=1.1",
     "jinja2~=3.1",
-    "terok-executor>=0.6.1,<0.7.0",
-    "terok-sandbox>=0.8.0,<0.9.0",
-    "terok-shield>=0.11.0,<0.12.0",
+    "terok-executor @ git+https://github.com/sliwowitz/terok-executor@feat/transparent-vault",
+    "terok-sandbox[mitm] @ git+https://github.com/sliwowitz/terok-sandbox@feat/transparent-vault",
+    "terok-shield @ git+https://github.com/sliwowitz/terok-shield@feat/transparent-vault",
     "terok-clearance>=0.9.0,<0.10.0",
     "terok-util>=0.5.2,<0.6.0",
 ]

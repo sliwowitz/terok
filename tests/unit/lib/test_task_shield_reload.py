@@ -104,14 +104,15 @@ def test_reload_hands_shield_the_tiers_a_restart_would_and_returns_the_posture()
     assert call.kwargs["override"] == (_VAULT_HOST,)
 
 
-def test_reload_distinguishes_shared_hosts_from_relay_only_destinations() -> None:
+@pytest.mark.parametrize("scope", ["providers", "all"])
+def test_reload_distinguishes_shared_hosts_from_relay_only_destinations(scope: str) -> None:
     """A shared API host may need interception without a blanket denial of direct access."""
     with _task() as task:
-        task.sandbox.config.interception = "providers"
+        task.sandbox.config.interception = scope
         task_shield_reload(_NAME, _TASK)
 
     call = task.sandbox.shield_reload.call_args
-    assert call.kwargs["interception"] == "providers"
+    assert call.kwargs["interception"] == scope
     assert call.kwargs["relay_only"] == (_VAULT_HOST,)
     assert call.kwargs["relay_hosts"] == (_VAULT_HOST, _SHARED_HOST)
 

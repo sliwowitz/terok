@@ -75,7 +75,7 @@ read-only, even when the override is supplied.
 | Flag | Description |
 |------|-------------|
 | `--no-emoji` | Replace emojis with text labels (e.g. `[gate]` instead of emoji) |
-| `--experimental` | Enable experimental features (e.g. web tasks, krun runtime, Wayland desktop access) |
+| `--experimental` | Enable experimental features (e.g. web tasks, krun runtime, Wayland desktop access, transparent vault) |
 
 ### Subsystem Surfaces
 
@@ -861,6 +861,53 @@ chooser, or skip straight to it with the flag:
 ```bash
 terok auth codex --device-auth
 ```
+
+### Transparent vault (experimental)
+
+The default `vault.proxy: native` configures supported clients to talk
+to the vault broker. Keep it for the lightest setup and when clients
+pin certificates. To inspect web traffic without changing the clients'
+API endpoints, opt into a per-task TLS proxy on the host instead.
+
+Terok installs mitmproxy by default. To enable interception, select the
+proxy in `config.yml`:
+
+```yaml
+experimental: true  # or pass --experimental on launch, restart and shield reload
+services:
+  mode: socket      # tcp works too
+vault:
+  proxy: mitm
+  mitm_scope: providers
+  mitm_observability: "off"
+```
+
+- **`providers`** intercepts provider routes. Other destinations normally
+  go direct. Requests to a shared address can also reach the proxy; the
+  hostname matters, not just the address.
+- **`all`** also intercepts admitted public HTTP and HTTPS traffic on
+  TCP ports 80 and 443. Shield still enforces the task's egress policy.
+  Unrelated protocols such as SSH stay outside the proxy.
+
+Both use the same vault and task credentials. The task trusts its own
+public CA certificate; the private key stays on the host. Clients that
+pin a certificate or ignore the task's trust bundle can fail. The
+proxy requires crun, `nsenter`, the vault, and Shield's live dnsmasq
+with nftset support. Shield blocks UDP 443 on intercepted routes.
+Recreate a task to change its proxy, scope, transport or observation
+settings; a plain restart or shield reload doesn't replace that wiring.
+
+**Observability is opt-in.** `off` adds no flow log or history; the
+existing Shield and vault audits are separate. `metadata` records the
+host, port, method and response status, not paths or headers. `capture`
+also samples up to 16 KiB per HTTP body or WebSocket message. The host
+writes these events to `mitm/<container-name>/observation.jsonl` under
+the sandbox `state_dir` shown by `terok executor show-config`. Recording
+stops at 8 MiB. Removing the container also removes this file.
+
+Treat captures as sensitive: payloads can contain prompts, responses
+and credentials. The broker substitutes vault secrets after interception,
+but credentials explicitly exposed to a task do not have that protection.
 
 ### Container snapshot: auth must exist before `task run`
 

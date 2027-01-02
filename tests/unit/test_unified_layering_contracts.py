@@ -49,6 +49,10 @@ import pytest
 # though the orchestrator-driven path through ``make_sandbox_config``
 # does read it.
 _TEROK_PROMISED_FIELDS: tuple[str, ...] = (
+    "experimental",
+    "vault_proxy",
+    "mitm_scope",
+    "mitm_observability",
     "services_mode",
     "clearance",
     "shield_audit",
@@ -119,7 +123,11 @@ def test_show_config_observable(tmp_path: Path) -> None:
     pytest.importorskip("ruamel.yaml")
     from ruamel.yaml import YAML
 
-    cfg_path = _write_user_config(tmp_path, "services:\n  mode: tcp\n  clearance: mute\n")
+    cfg_path = _write_user_config(
+        tmp_path,
+        "services:\n  mode: tcp\n  clearance: mute\n"
+        "experimental: true\nvault: {proxy: mitm, mitm_scope: all, mitm_observability: metadata}\n",
+    )
     env = {**os.environ, "TEROK_CONFIG_FILE": str(cfg_path)}
 
     standalone_out = subprocess.run(
@@ -141,6 +149,9 @@ def test_show_config_observable(tmp_path: Path) -> None:
     standalone = yaml.load(standalone_out)
     terok = yaml.load(terok_out)
 
+    assert terok["vault_proxy"] == "mitm"
+    assert terok["mitm_scope"] == "all"
+    assert terok["mitm_observability"] == "metadata"
     for field in _TEROK_PROMISED_FIELDS:
         assert terok[field] == standalone[field], (
             f"show-config diverged on {field!r}: "

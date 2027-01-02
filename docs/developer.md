@@ -262,11 +262,9 @@ See [git-gate-and-security-modes.md](git-gate-and-security-modes.md).
 
 ## Host-Side Service Architecture
 
-All host-side services — vault token broker, SSH signer, clearance hub,
-verdict helper, git gate — run inside a single **per-container
-supervisor** process.  There are no persistent daemons and no systemd
-units: when no containers run, `pgrep terok` is empty.  (`terok-sandbox
-setup` sweeps systemd units left behind by pre-supervisor releases.)
+The **per-container supervisor** owns the host-side services: vault
+token broker, SSH signer, clearance hub, verdict helper, git gate and
+optional transparent proxy. No persistent proxy daemon is needed.
 
 ### Per-container supervisor
 
@@ -296,7 +294,9 @@ Services come up in dependency order
 4. **Vault token broker** — [`VaultProxy`][terok_sandbox.vault.daemon.token_broker.VaultProxy],
    substitutes real credentials for phantom tokens.
 5. **Vault SSH signer** — ssh-agent protocol backed by the vault DB.
-6. **Desktop notifier** — an [`EventSubscriber`][terok_clearance.EventSubscriber]
+6. **Transparent vault proxy** (when enabled) — receives redirected web
+   traffic from the task listener after the broker is wired.
+7. **Desktop notifier** — an [`EventSubscriber`][terok_clearance.EventSubscriber]
    showing the hub's open questions as D-Bus popups; degrades to a
    no-op when no session bus exists.
 
@@ -378,6 +378,40 @@ The gate bridge uses `socat … retry=30,interval=1` so a clone racing the
 supervisor's gate bind waits instead of failing.  Bridge liveness is
 tracked via PID files under `/tmp/.terok/` — stale socket files are not
 trusted as liveness sentinels.
+
+### Native and transparent vault paths
+
+The **native** vault points supported clients at the broker. Shield
+keeps direct connections to relay-only hosts closed.
+
+```text
+Task network namespace                 Host
+agent + phantom ── native endpoint ──► vault broker ── real credential ──► API
+agent ──► Shield ─┬─ relay-only ──► deny
+                  └─ admitted ────► direct
+```
+
+In **MITM** mode the agent uses its ordinary HTTPS endpoint. Shield
+still runs dnsmasq and evaluates packets *before* redirection, so the
+firewall sees the destination the task chose, not a local listener.
+
+```text
+Task network namespace                 Host
+agent ──► Shield ─┬─ denied ─────► stop
+                  ├─ admitted, not intercepted ──► direct
+                  └─ intercept ──► listener ──► MITM ─┬─ provider + phantom ──► broker ──► API
+                                                      ├─ allowed web ──► original IP:port
+                                                      └─ otherwise ────► stop
+```
+
+The listener is in the task's network namespace. In `services.mode: tcp`
+the host proxy accepts on its TCP descriptors; in `socket` mode a helper
+relays each stream over a private Unix socket. Both paths preserve the
+original TCP socket for the kernel's destination lookup. Outbound
+connections use the host network, so the proxy checks the web authority
+against Shield's current policy rather than trusting a client-supplied
+hostname as a new destination. Only the broker needs the vault database
+to substitute a real credential.
 
 ### Shield (no host service)
 
