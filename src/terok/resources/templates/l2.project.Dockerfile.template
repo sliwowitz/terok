@@ -10,6 +10,13 @@ ENV HOME=/root
 {{USER_SNIPPET}}
 # --- END USER SNIPPET ---
 
-WORKDIR /workspace
-ENV HOME=/home/dev
-USER dev
+# Snippets may switch USER or change account files; verify the runtime contract.
+USER root
+RUN test "$(id -u '{{GUEST.name}}')" = '{{GUEST.uid}}' \
+ && test "$(id -g '{{GUEST.name}}')" = '{{GUEST.gid}}' \
+ && test "$(getent passwd '{{GUEST.name}}' | cut -d: -f6)" = '{{GUEST.home}}' \
+ && getent group '{{GUEST.gid}}' >/dev/null
+{% for key, value in GUEST.labels().items() %}LABEL {{key}}="{{value}}"
+{% endfor %}WORKDIR /workspace
+ENV HOME={{GUEST.home}}
+USER {{GUEST.name}}

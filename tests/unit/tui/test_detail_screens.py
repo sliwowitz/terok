@@ -1582,6 +1582,7 @@ class TestAuthFlow:
                 "terok.lib.api.resolve_credential_routing", return_value=(MOCK_BASE, "default")
             ),
             mock.patch("terok.lib.api.auth_image_staleness_warning", return_value=None),
+            mock.patch("terok.lib.api.project_auth_image", return_value="demo:img"),
             mock.patch("terok.lib.api.store_api_key") as store,
             mock.patch("terok.lib.api.Authenticator") as authenticator,
         ):
@@ -1713,7 +1714,7 @@ class TestAuthFlow:
         authenticator = mock.Mock()
         authenticator.prepare_login.return_value = session
         with (
-            mock.patch("terok.lib.core.images.project_cli_image", return_value="proj:img") as pci,
+            mock.patch("terok.lib.api.project_auth_image", return_value="proj:img") as pci,
             mock.patch("terok.lib.api.find_host_auth_image") as find_host,
             mock.patch("terok.lib.api.Authenticator", return_value=authenticator),
             mock.patch(
@@ -1721,7 +1722,7 @@ class TestAuthFlow:
             ),
         ):
             run(mixin._auth_via_login(instance, "claude", project_name="myproj"))
-        pci.assert_called_once_with("myproj")
+        pci.assert_called_once_with("myproj", "claude")
         find_host.assert_not_called()
         # Per-project credential set reaches prepare_login.
         assert authenticator.prepare_login.call_args.kwargs["credential_set"] == "myproj"

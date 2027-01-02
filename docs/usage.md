@@ -429,6 +429,55 @@ A Docker snippet is set per project only: `config.yml` refuses
 In the TUI, **Shift+S** on the project details screen edits the snippet —
 see [Editing Configuration in the TUI](#editing-configuration-in-the-tui).
 
+### Image account and experimental Kits
+
+`image.user` selects the guest account throughout L0, L1 and L2, including
+host-side login images. Leave it unset to use the supported base image's account
+(or `dev` when the base has no known account). A name uses `/home/<name>` and
+UID/GID 1000; custom bases can declare all four facts:
+
+```yaml
+image:
+  user: {name: worker, home: /home/worker, uid: 1000, gid: 1000}
+```
+
+The build checks the account; it does not infer a host username or rewrite
+another user's IDs. The project snippet runs as root, then L2 verifies the
+chosen name, home, UID and primary GID before returning to that account.
+
+The experimental Kit path selects upstream software while retaining terok's
+project/task infrastructure:
+
+```yaml
+project:
+  id: kit-codex
+  security_class: online
+image:
+  kit: codex                    # bundled selection, or ./kits/my-kit.yaml
+  agents: codex
+# Project Git setup is optional; an explicit workspace is used as-is.
+gate:
+  enabled: false
+default_agent: codex
+```
+
+The Codex Kit uses `agent` with home `/home/agent`. If global `image.user`
+selects another account, add `user: null` to this project's `image:` section.
+A Kit supplements the native `image.agents` selection: the default `all` still
+installs the other agents; `agents: codex` keeps this example focused.
+
+Set `experimental: true` in global `config.yml`, or use `--experimental` when
+building and running. Existing Kit images and retained Kit containers still
+require the opt-in; merely reading project configuration or previewing its
+Dockerfiles does not. This prototype runs under **terok's security model**, not
+an assertion of Docker Sandbox containment equivalence.
+
+Project Kit file paths resolve relative to the project directory. Global
+`image.user` and `image.kit` are defaults (and apply to host-wide logins); use
+absolute or `~/...` Kit paths globally. Explicit project `user: null` or
+`kit: null` clears that inherited default. Previews never resolve registry
+metadata; actual builds pin and compose the selected content.
+
 ### Step 4: Generate Dockerfiles
 
 ```bash

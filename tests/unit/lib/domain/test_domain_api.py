@@ -261,7 +261,7 @@ class TestAuthenticate:
         # at their definition modules rather than on the auth module.
         with (
             patch(
-                "terok.lib.domain.auth._resolve_project_auth_image",
+                "terok.lib.domain.auth.project_auth_image",
                 return_value="terok-p1:latest",
             ) as mock_l2,
             patch("terok.lib.core.config.sandbox_live_mounts_dir", return_value="/mnt"),
@@ -297,7 +297,7 @@ class TestAuthenticate:
 
         fake_project = MagicMock(credentials_scope="shared", credential_set="default")
         with (
-            patch("terok.lib.domain.auth._resolve_project_auth_image") as mock_resolve_image,
+            patch("terok.lib.domain.auth.project_auth_image") as mock_resolve_image,
             patch("terok.lib.domain.auth.load_auth_providers", return_value={"example": object()}),
             patch("terok.lib.util.confirm._answered_yes", return_value=True),
             patch("terok.lib.core.config.sandbox_live_mounts_dir", return_value="/mnt"),
@@ -317,11 +317,12 @@ class TestAuthenticate:
 
         fake_project = MagicMock()
         fake_project.name = "p1"
+        fake_project.image_kit = None
         with (
             patch("terok.lib.core.projects.load_project", return_value=fake_project),
             patch("terok.lib.core.images.require_agent_installed") as mock_require,
         ):
-            image = auth._resolve_project_auth_image("p1", "claude")
+            image = auth.project_auth_image("p1", "claude")
 
         assert image == "p1:l2-cli"
         mock_require.assert_called_once_with(fake_project, "claude", noun="Provider")
@@ -472,7 +473,7 @@ class TestResolveHostAuthImage:
         from terok.lib.domain import auth
 
         def exists(tag: str) -> bool:
-            return tag == "terok-l1-cli:ubuntu-24.04"
+            return tag == self._image_tag()
 
         with (
             patch(
@@ -486,7 +487,7 @@ class TestResolveHostAuthImage:
             ),
         ):
             image = auth._resolve_host_auth_image("claude")
-        assert image == "terok-l1-cli:ubuntu-24.04"
+        assert image == self._image_tag()
 
     def test_alias_present_but_label_missing_provider_falls_through(self) -> None:
         """Stale alias from a partial build must not silently route auth at it."""
@@ -497,8 +498,8 @@ class TestResolveHostAuthImage:
         # (label says "claude" only) and pick up the per-agent codex tag.
         def exists(tag: str) -> bool:
             return tag in {
-                "terok-l1-cli:ubuntu-24.04",
-                "terok-l1-cli:ubuntu-24.04-codex",
+                self._image_tag(),
+                self._image_tag(("codex",)),
             }
 
         with (
@@ -512,13 +513,13 @@ class TestResolveHostAuthImage:
             ),
         ):
             image = auth._resolve_host_auth_image("codex")
-        assert image == "terok-l1-cli:ubuntu-24.04-codex"
+        assert image == self._image_tag(("codex",))
 
     def test_falls_back_to_per_agent_l1(self) -> None:
         from terok.lib.domain import auth
 
         def exists(tag: str) -> bool:
-            return tag == "terok-l1-cli:ubuntu-24.04-claude"
+            return tag == self._image_tag(("claude",))
 
         with (
             patch(
@@ -529,7 +530,7 @@ class TestResolveHostAuthImage:
             patch("terok.lib.integrations.executor.ImageBuilder.image_agents", return_value=set()),
         ):
             image = auth._resolve_host_auth_image("claude")
-        assert image == "terok-l1-cli:ubuntu-24.04-claude"
+        assert image == self._image_tag(("claude",))
 
     def test_api_key_only_provider_skips_build_when_missing(self) -> None:
         """API-key-only providers never launch a container; any tag is fine."""
@@ -585,7 +586,7 @@ class TestResolveHostAuthImage:
             patch("terok_executor.container.build.build_base_images") as mock_build,
         ):
             tag = auth._resolve_host_auth_image("claude")
-        assert tag == "terok-l1-cli:ubuntu-24.04"
+        assert tag == self._image_tag()
         mock_build.assert_called_once()
         assert mock_build.call_args.kwargs["agents"] == built
         assert mock_build.call_args.kwargs["tag_as_default"] is True
@@ -611,7 +612,7 @@ class TestResolveHostAuthImage:
             patch("terok_executor.container.build.build_base_images") as mock_per_agent,
         ):
             tag = auth._resolve_host_auth_image("codex")
-        assert tag == "terok-l1-cli:ubuntu-24.04-codex"
+        assert tag == self._image_tag(("codex",))
         mock_per_agent.assert_called_once()
         # Per-agent build with just the requested provider, no alias retag
         kwargs = mock_per_agent.call_args.kwargs
@@ -642,6 +643,13 @@ class TestResolveHostAuthImage:
         ):
             auth._resolve_host_auth_image("codex")
         assert "terok project build" in str(exc.value) or "terok executor" in str(exc.value)
+
+    @staticmethod
+    def _image_tag(agents: tuple[str, ...] | None = None) -> str:
+        """Use identity-aware tags rather than duplicating executor's tag format."""
+        from terok.lib.integrations.executor import ImageBuilder
+
+        return ImageBuilder("ubuntu:24.04").l1_tag(agents)
 
     @staticmethod
     def _configured_l1(agents: tuple[str, ...]) -> str:
@@ -709,11 +717,11 @@ class TestResolveHostAuthImage:
             ),
             patch(
                 "terok.lib.domain.auth.image_exists",
-                side_effect=lambda tag: tag == "terok-l1-cli:ubuntu-24.04-claude",
+                side_effect=lambda tag: tag == self._image_tag(("claude",)),
             ),
             patch("terok.lib.integrations.executor.ImageBuilder.image_agents", return_value=set()),
         ):
-            assert auth.find_host_auth_image("claude") == "terok-l1-cli:ubuntu-24.04-claude"
+            assert auth.find_host_auth_image("claude") == self._image_tag(("claude",))
 
     def test_full_image_refuses_a_selection_without_the_provider(self) -> None:
         """No build starts for an image that could not run the provider's login."""

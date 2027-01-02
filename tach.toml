@@ -1209,6 +1209,7 @@ expose = [
     "build_host_auth_image",
     "find_host_auth_image",
     "host_auth_image_tags",
+    "project_auth_image",
     "resolve_auth_provider",
     "resolve_credential_routing",
     "stored_credential_entries",

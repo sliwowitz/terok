@@ -241,7 +241,8 @@ def _krun_launch_args_stub():
 
     Terok's job is to splice executor's helper output into its flag
     stream — the helper's contents (host-pubkey mount, sshd-trigger
-    env var, ``--user root``) are pinned on the executor side.
+    env var, DNS forwarding) are pinned on the executor side. The
+    runner selects root bootstrap through RunSpec, not raw user flags.
     """
     fake_host = MagicMock()
     fake_host.launch_args = MagicMock(return_value=list(_LAUNCH_ARGS_STUB))
@@ -326,7 +327,7 @@ class TestProjectRuntimeFlags:
         self, _experimental_enabled, _krun_launch_args_stub, _stub_port_reservation
     ) -> None:
         """The image-side trio (host-pubkey mount, sshd-trigger env var,
-        ``--user root``) is owned by executor; terok must delegate and
+        DNS forwarding) is owned by executor; terok must delegate and
         splice the result rather than open-code it.
         """
         from terok.lib.orchestration.task_runners.container import _project_runtime_flags
@@ -340,7 +341,7 @@ class TestProjectRuntimeFlags:
 
     def test_non_krun_does_not_call_launch_args(self, _krun_launch_args_stub) -> None:
         """Under any runtime other than krun the executor helper is never
-        consulted — its outputs (sshd-trigger env var, ``--user root``,
+        consulted — its outputs (sshd-trigger env var, DNS forwarding,
         host-pubkey mount) belong exclusively to the krun launch path."""
         from terok.lib.orchestration.task_runners.container import _project_runtime_flags
 

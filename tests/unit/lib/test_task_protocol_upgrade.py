@@ -32,6 +32,7 @@ def upgrade_task(tmp_path: Path, mock_runtime: MagicMock) -> Iterator[SimpleName
         hook_post_start=None,
         is_sealed=False,
         wayland=WaylandMode.NONE,
+        image_kit=None,
     )
     mock_runtime.container.return_value.mounts = [
         (str(project.tasks_root / "1" / WORKSPACE_DANGEROUS_DIRNAME), str(WORKSPACE_ROOT))

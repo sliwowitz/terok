@@ -173,6 +173,7 @@ def _cmd_build(
         ImageBuilder,
     )
 
+    from ...lib.core.config import is_experimental, require_experimental
     from ...lib.core.projects import load_project
 
     project = load_project(project_name) if project_name else None
@@ -181,14 +182,26 @@ def _cmd_build(
         if project is not None:
             resolved_base = base or project.base_image or DEFAULT_BASE_IMAGE
             resolved_family = family or project.family
+            resolved_user = project.image_user
+            resolved_kit = project.image_kit
             resolved_agents = AgentRoster.parse_selection(agents or project.agents)
         else:
             resolved_base = base or ExecutorConfigView.image_base_image() or DEFAULT_BASE_IMAGE
             resolved_family = family
+            resolved_user = ExecutorConfigView.image_user()
+            resolved_kit = ExecutorConfigView.image_kit()
             resolved_agents = AgentRoster.parse_selection(
                 agents or ExecutorConfigView.image_agents() or "all"
             )
-        builder = ImageBuilder(resolved_base, family=resolved_family)
+        if resolved_kit:
+            require_experimental("Kit image builds")
+        builder = ImageBuilder(
+            resolved_base,
+            family=resolved_family,
+            user=resolved_user,
+            kit=resolved_kit,
+            experimental=is_experimental(),
+        )
         images = builder.build_base(
             agents=resolved_agents,
             rebuild=rebuild,

@@ -24,11 +24,14 @@ from terok_util import open_untrusted_directory, remove_untrusted_file
 
 from terok.lib.integrations.executor import (
     AGENTS,
+    KIT_LABEL,
     Authenticator,
     load_auth_providers,
 )
 
+from ..core.config import require_experimental
 from ..core.images import project_cli_image
+from ..integrations.sandbox import PodmanRuntime
 from ..orchestration.image import image_exists
 from .vault import vault_db
 
@@ -305,7 +308,7 @@ def _run_exposed_login(provider: str, project_name: str, mounts: Path, *, device
     with Authenticator(provider).prepare_login(
         project_name,
         mounts_dir=mounts,
-        image=_resolve_project_auth_image(project_name, provider),
+        image=project_auth_image(project_name, provider),
         expose_token=True,
         device_auth=device,
     ) as session:
@@ -363,7 +366,7 @@ def authenticate(
     if project_name is None:
         image = lambda: _resolve_host_auth_image(provider)  # noqa: E731 - lazy by design
     else:
-        image = lambda: _resolve_project_auth_image(  # noqa: E731 - lazy by design
+        image = lambda: project_auth_image(  # noqa: E731 - lazy by design
             project_name, provider
         )
 
@@ -403,14 +406,21 @@ def authenticate(
     )
 
 
-def _resolve_project_auth_image(project_name: str, provider: str) -> str:
+def project_auth_image(project_name: str, provider: str) -> str:
     """Validate project image support for container-based auth and return its tag."""
     from ..core.images import require_agent_installed
     from ..core.projects import load_project
 
     project = load_project(project_name)
     require_agent_installed(project, provider, noun="Provider")
-    return project_cli_image(project.name)
+    return _require_auth_image_opt_in(project_cli_image(project.name), kit=project.image_kit)
+
+
+def _require_auth_image_opt_in(image: str, *, kit: str | None = None) -> str:
+    """Check the selected local image, even after its Kit config has been removed."""
+    if kit or KIT_LABEL in PodmanRuntime().image(image).labels():
+        require_experimental("Kit login images")
+    return image
 
 
 def find_host_auth_image(provider: str) -> str | None:
@@ -442,9 +452,11 @@ def find_host_auth_image(provider: str) -> str | None:
     # actually contains the requested provider.
     for image in filter(None, (default_alias, _configured_l1_tag(builder))):
         if image_exists(image) and provider in ImageBuilder.image_agents(image):
-            return image
+            return _require_auth_image_opt_in(image, kit=builder.kit) if needs_container else image
     if image_exists(per_agent := builder.l1_tag((provider,))):
-        return per_agent
+        return (
+            _require_auth_image_opt_in(per_agent, kit=builder.kit) if needs_container else per_agent
+        )
     if not needs_container:
         # API-key-only providers never launch a container, so any tag is fine.
         return default_alias
@@ -499,13 +511,19 @@ def _host_auth_builder() -> ImageBuilder:
     A user whose projects run on Fedora must not get a stray Ubuntu L1 for
     the sake of a login.
     """
+    from terok.lib.core.config import is_experimental
     from terok.lib.integrations.executor import (
         DEFAULT_BASE_IMAGE,
         ExecutorConfigView,
         ImageBuilder,
     )
 
-    return ImageBuilder(ExecutorConfigView.image_base_image() or DEFAULT_BASE_IMAGE)
+    return ImageBuilder(
+        ExecutorConfigView.image_base_image() or DEFAULT_BASE_IMAGE,
+        user=ExecutorConfigView.image_user(),
+        kit=ExecutorConfigView.image_kit(),
+        experimental=is_experimental(),
+    )
 
 
 def _configured_l1_tag(builder: ImageBuilder) -> str | None:
@@ -599,6 +617,7 @@ __all__ = [
     "find_host_auth_image",
     "host_auth_image_tags",
     "resolve_auth_provider",
+    "project_auth_image",
     "resolve_credential_routing",
     "stored_credential_entries",
 ]

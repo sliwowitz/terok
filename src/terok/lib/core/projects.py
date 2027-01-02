@@ -286,6 +286,18 @@ def _build_project_config(
     validate_egress_sets(raw.shield.sets)
     hook_pre, hook_post, hook_ready, hook_stop = _resolve_hooks(raw)
 
+    image_user = (
+        raw.image.user if "user" in raw.image.model_fields_set else ExecutorConfigView.image_user()
+    )
+    image_kit = (
+        raw.image.kit if "kit" in raw.image.model_fields_set else ExecutorConfigView.image_kit()
+    )
+    if "kit" in raw.image.model_fields_set and image_kit and image_kit != "codex":
+        kit_path = _expand_user(image_kit, "image.kit")
+        if not kit_path.is_absolute():
+            kit_path = root / kit_path
+        image_kit = str(kit_path.resolve())
+
     return ProjectConfig(
         name=pid,
         description=raw.project.description,
@@ -377,6 +389,8 @@ def _build_project_config(
         hook_post_stop=hook_stop,
         base_image=raw.image.base_image,
         family=raw.image.family,
+        image_user=image_user,
+        image_kit=image_kit,
         agents=raw.image.agents or (ExecutorConfigView.image_agents() or "all"),
         snippet_inline=raw.image.user_snippet_inline,
         snippet_path=snippet_path,

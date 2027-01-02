@@ -65,7 +65,7 @@ def test_private_oauth_does_not_require_permission_to_change_a_host_key(
         patch(f"terok.lib.core.config.is_{provider}_oauth_exposed", return_value=True),
         patch("builtins.input", return_value=choice) as choose,
         patch("terok.lib.util.confirm._answered_yes", return_value=False) as consent,
-        patch.object(auth, "_resolve_project_auth_image", return_value="demo:l2-cli"),
+        patch.object(auth, "project_auth_image", return_value="demo:l2-cli"),
         patch.object(auth.Authenticator, "prepare_login") as prepare,
         patch("subprocess.run", return_value=CompletedProcess([], 0)),
     ):
@@ -87,7 +87,7 @@ def test_shared_api_key_consent_follows_method_selection(accept: bool) -> None:
         patch("builtins.input", return_value="2") as choose,
         patch("terok.lib.util.confirm._answered_yes", return_value=accept) as consent,
         patch.object(auth.Authenticator, "run") as run,
-        patch.object(auth, "_resolve_project_auth_image") as image,
+        patch.object(auth, "project_auth_image") as image,
     ):
         if accept:
             auth.authenticate("claude", "demo")

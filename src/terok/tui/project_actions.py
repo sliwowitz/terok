@@ -616,6 +616,7 @@ class ProjectActionsMixin(_MixinBase):
             Authenticator,
             auth_image_staleness_warning,
             find_host_auth_image,
+            project_auth_image,
             resolve_credential_routing,
         )
 
@@ -634,7 +635,6 @@ class ProjectActionsMixin(_MixinBase):
             self.notify(warning, severity="warning", timeout=10)
         from ..lib.api.agents import shared_auth_question
         from ..lib.core.config import exposed_credential_providers
-        from ..lib.core.images import project_cli_image
         from .screens import ConfirmDestructiveScreen
 
         if project_name is None:
@@ -642,7 +642,7 @@ class ProjectActionsMixin(_MixinBase):
             if image is None:
                 return
         else:
-            image = project_cli_image(project_name)
+            image = project_auth_image(project_name, provider)
 
         expose = provider in exposed_credential_providers()
         mounts_dir, credential_set = resolve_credential_routing(project_name)

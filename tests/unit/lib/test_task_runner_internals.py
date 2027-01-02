@@ -1021,6 +1021,7 @@ class TestRunContainer:
         p.name = "p1"
         p.gpus = None
         p.wayland = "none"
+        p.image_kit = None
         p.root = MOCK_TASK_DIR
         p.isolation = "shared"
         p.is_sealed = False
@@ -1892,6 +1893,7 @@ class TestLaunchPreparedIdentity:
         p.name = "proj-id-x"
         p.gpus = None
         p.wayland = "none"
+        p.image_kit = None
         p.root = MOCK_TASK_DIR
         p.isolation = "shared"
         p.is_sealed = False

@@ -375,6 +375,8 @@ class TestCmdBuild:
             base_image="fedora:43",
             family="rpm",
             agents="claude,codex",
+            image_user=None,
+            image_kit=None,
         )
         fake_images = MagicMock(l0="L0", l1="L1")
         with (
@@ -417,7 +419,9 @@ class TestCmdBuild:
 
         from terok.cli.commands.image import _cmd_build
 
-        fake_project = MagicMock(base_image="fedora:43", family="rpm", agents="all")
+        fake_project = MagicMock(
+            base_image="fedora:43", family="rpm", agents="all", image_user=None, image_kit=None
+        )
         fake_images = MagicMock(l0="L0", l1="L1")
         with (
             patch("terok.lib.core.projects.load_project", return_value=fake_project),

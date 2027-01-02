@@ -35,7 +35,7 @@ from terok.lib.integrations.executor import (
     build_project_image,
 )
 
-from ..core.config import build_dir
+from ..core.config import build_dir, is_experimental, require_experimental
 from ..core.images import project_cli_image, project_dev_image
 from ..core.project_model import ProjectConfig
 from ..core.projects import load_project
@@ -73,6 +73,17 @@ class ProjectImage:
     # ── Family + rendered Dockerfiles ────────────────
 
     @cached_property
+    def builder(self) -> ImageBuilder:
+        """Use one executor builder for account selection, previews and real builds."""
+        return ImageBuilder(
+            self.project.base_image,
+            family=self.project.family,
+            user=self.project.image_user,
+            kit=self.project.image_kit,
+            experimental=is_experimental(),
+        )
+
+    @cached_property
     def family(self) -> str:
         """Resolved package family (``"deb"``/``"rpm"``) for the base image."""
         return ImageBuilder.detect_family(self.project.base_image, self.project.family)
@@ -81,10 +92,8 @@ class ProjectImage:
     def rendered(self) -> dict[str, str]:
         """Rendered Dockerfile contents keyed by filename."""
         return {
-            "L0.Dockerfile": ImageBuilder(self.project.base_image, family=self.family).render_l0(),
-            "L1.cli.Dockerfile": ImageBuilder.render_l1(
-                ImageBuilder(self.project.base_image).l0_tag, family=self.family
-            ),
+            "L0.Dockerfile": self.builder.render_l0(),
+            "L1.cli.Dockerfile": self.builder.render_cli(agents=self.project.agents),
             "L2.Dockerfile": self._render_l2(),
         }
 
@@ -193,6 +202,8 @@ class ProjectImage:
                 uses ``project.agents`` (which inherits from the global
                 ``image.agents`` config).
         """
+        if self.project.image_kit:
+            require_experimental("Kit image builds")
         rebuilt_base = refresh_agents or full_rebuild
         agents_arg = AgentRoster.parse_selection(
             agents if agents is not None else self.project.agents
@@ -200,14 +211,12 @@ class ProjectImage:
 
         # Delegate L0+L1 to terok-executor (uses its own temp dir for build context).
         try:
-            base_images = ImageBuilder(
-                self.project.base_image, family=self.project.family
-            ).build_base(
+            base_images = self.builder.build_base(
                 agents=agents_arg,
                 rebuild=refresh_agents,
                 full_rebuild=full_rebuild,
             )
-        except BuildError as e:
+        except (BuildError, ValueError) as e:
             raise SystemExit(str(e)) from e
 
         l1_cli_image = base_images.l1
@@ -267,12 +276,15 @@ class ProjectImage:
     def _render_l2(self) -> str:
         """Render the L2 (project customisation) Dockerfile.
 
-        L2 contains the user image snippet wrapped in USER root/dev.
+        L2 contains the user image snippet between root and the selected workload
+        account. It verifies the account after the snippet instead of assuming
+        the snippet preserved the lower layers' runtime identity.
         Runtime env vars (CODE_REPO, GIT_BRANCH) are set by
         ``environment.py`` at container launch time.
         """
         variables = {
             "USER_SNIPPET": self._resolve_user_snippet(),
+            "GUEST": self.builder.guest,
         }
         template = (
             resources.files("terok") / "resources" / "templates" / "l2.project.Dockerfile.template"

@@ -219,7 +219,7 @@ def test_l1_cli_installs_vibe_with_user_owned_uv() -> None:
         generate_dockerfiles(project_name)
         content = (build_dir() / project_name / "L1.cli.Dockerfile").read_text(encoding="utf-8")
         before_install, _, after_install = content.partition("uv python install cpython-3.14")
-        assert before_install.split("USER ")[-1].startswith("dev\n")
+        assert before_install.split("USER ")[-1].startswith("ubuntu\n")
         assert "uv tool install --python cpython-3.14+gil mistral-vibe" in after_install
         assert "pipx" not in content.lower()
         assert "PIPX_" not in content
