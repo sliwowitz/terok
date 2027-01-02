@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
+import pytest
 from terok_executor import ImageSet
 
 from terok.lib.core.config import build_dir
@@ -607,8 +608,8 @@ class TestBuildManifest:
                 {
                     "schema": 1,
                     "base_image": "ubuntu:24.04",
-                    "l0": {"tag": "terok-l0:ubuntu-24-04", "content_hash": "old-l0"},
-                    "l1": {"tag": "terok-l1-cli:ubuntu-24-04", "content_hash": "old-l1"},
+                    "l0": {"tag": _mock_base_images().l0, "content_hash": "old-l0"},
+                    "l1": {"tag": _mock_base_images().l1, "content_hash": "old-l1"},
                     "l2_cli": {"tag": "proj_skip:l2-cli", "content_hash": "old-l2"},
                     "combined_hash": "old-combined",
                 },
@@ -623,3 +624,58 @@ class TestBuildManifest:
         assert manifest["l1"]["content_hash"] == "old-l1"
         # L2 hash is freshly computed (not "old-l2")
         assert manifest["l2_cli"]["content_hash"] != "old-l2"
+
+    @pytest.mark.parametrize("selection", ["guest", "kit"])
+    def test_non_refresh_build_does_not_transfer_hashes_to_new_tags(self, selection: str) -> None:
+        """Kit changes invalidate L1; guest changes invalidate both layers independently."""
+        from terok.lib.core.projects import load_project
+        from terok.lib.orchestration.image import ProjectImage
+
+        with (
+            image_project("proj_selection"),
+            patch("terok.lib.core.config.is_experimental", return_value=True),
+            patch("terok.lib.orchestration.image.build_project_image"),
+        ):
+            config = load_project("proj_selection").model_copy(update={"image_user": "agent"})
+            old = ProjectImage(config)
+            old.generate_dockerfiles()
+            old._write_manifest(
+                {
+                    "schema": 1,
+                    "base_image": config.base_image,
+                    "l0": {"tag": old.builder.l0_tag, "content_hash": "old-l0"},
+                    "l1": {"tag": old.builder.l1_tag(), "content_hash": "old-l1"},
+                    "l2_cli": {"tag": "proj_selection:l2-cli", "content_hash": "old-l2"},
+                    "combined_hash": "old-combined",
+                }
+            )
+            changed = {"image_user": "worker"} if selection == "guest" else {"image_kit": "codex"}
+            current = ProjectImage(config.model_copy(update=changed))
+            images = ImageSet(l0=current.builder.l0_tag, l1=current.builder.l1_tag())
+            with patch(
+                "terok.lib.orchestration.image.ImageBuilder.build_base", return_value=images
+            ):
+                current.build()
+            manifest = current.read_manifest()
+            assert manifest is not None
+            assert manifest["l1"] == {"tag": images.l1, "content_hash": current.l1_content_hash}
+            expected_l0 = current.l0_content_hash if selection == "guest" else "old-l0"
+            assert manifest["l0"] == {"tag": images.l0, "content_hash": expected_l0}
+
+    @pytest.mark.parametrize("broken", [None, [], {}, {"tag": "old", "content_hash": None}])
+    def test_malformed_layer_manifest_is_ignored(self, broken: object) -> None:
+        """Schema version alone does not make an incomplete manifest reusable."""
+        from terok.lib.orchestration.image import ProjectImage
+
+        with image_project("proj_bad_layer"):
+            project = ProjectImage.load("proj_bad_layer")
+            project.generate_dockerfiles()
+            project._write_manifest(
+                {
+                    "schema": 1,
+                    "base_image": project.project.base_image,
+                    "combined_hash": "old",
+                    "l0": broken,
+                }
+            )
+            assert project.read_manifest() is None

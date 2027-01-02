@@ -168,7 +168,17 @@ class ProjectImage:
             data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        return data if isinstance(data, dict) and data.get("schema") == _MANIFEST_SCHEMA else None
+        if not isinstance(data, dict) or data.get("schema") != _MANIFEST_SCHEMA:
+            return None
+        if not all(isinstance(data.get(key), str) for key in ("base_image", "combined_hash")):
+            return None
+        for key in ("l0", "l1", "l2_cli"):
+            layer = data.get(key)
+            if not isinstance(layer, dict) or not all(
+                isinstance(layer.get(field), str) for field in ("tag", "content_hash")
+            ):
+                return None
+        return data
 
     def _write_manifest(self, manifest: dict[str, Any]) -> None:
         """Atomically write the build manifest."""
@@ -228,14 +238,19 @@ class ProjectImage:
         self.generate_dockerfiles()
         l2_path = self.stage_dir / "L2.Dockerfile"
 
-        # Resolve manifest L0/L1 hashes: use current hashes if rebuilt,
-        # carry forward from previous manifest if skipped.
-        if rebuilt_base:
-            manifest_l0_hash, manifest_l1_hash = self.l0_content_hash, self.l1_content_hash
-        else:
-            prev = self.read_manifest()
-            manifest_l0_hash = prev["l0"]["content_hash"] if prev else self.l0_content_hash
-            manifest_l1_hash = prev["l1"]["content_hash"] if prev else self.l1_content_hash
+        # An ordinary build may select different guest/Kit tags. Preserve
+        # old hashes only for the same layer image, never across selections.
+        prev = None if rebuilt_base else self.read_manifest()
+        manifest_l0_hash = (
+            prev["l0"]["content_hash"]
+            if prev and prev["l0"]["tag"] == l0_image
+            else self.l0_content_hash
+        )
+        manifest_l1_hash = (
+            prev["l1"]["content_hash"]
+            if prev and prev["l1"]["tag"] == l1_cli_image
+            else self.l1_content_hash
+        )
 
         def _build_l2(base_arg: str, target: str) -> None:
             """Build one L2 image variant — thin delegate to the executor's factory."""
