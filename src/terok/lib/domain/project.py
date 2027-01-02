@@ -841,7 +841,7 @@ class Project:
                         else ACPEndpointStatus.UNSUPPORTED,
                         bound_agent=agent,
                     )
-                    for agent in kit_endpoints or {None: None}
+                    for agent in tuple(kit_endpoints) or (None,)
                 )
                 continue
             if authed is None:
