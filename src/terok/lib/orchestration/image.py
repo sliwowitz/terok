@@ -272,12 +272,6 @@ class ProjectImage:
         ``environment.py`` at container launch time.
         """
         variables = {
-            "CODE_REPO_DEFAULT": (
-                "file:///git-gate/gate.git"
-                if self.project.security_class == "gatekeeping"
-                else (self.project.upstream_url or "")
-            ),
-            "DEFAULT_BRANCH": self.project.default_branch or "",
             "USER_SNIPPET": self._resolve_user_snippet(),
         }
         template = (

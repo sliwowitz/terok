@@ -249,23 +249,28 @@ def _online_repo_env(
     ``TEROK_GATE_TOKEN`` for the per-container supervisor to validate.
     """
     env: dict[str, str] = {}
+    if not project.upstream_url:
+        return env
     gate_repo = project.gate_path
-    if project.gate_enabled and gate_repo.exists():
-        token = token_source()
-        gate_url = _gate_url(gate_repo, gate_base, gate_port, token)
-        env["CLONE_FROM"] = gate_url
-        env["TEROK_GATE_TOKEN"] = token
-        # Surface the gate as a named "gate" remote alongside origin
-        # (which points at upstream).  The agent can push WIP branches
-        # host-locally without going to upstream — a free checkpoint
-        # that makes the gate's role coherent across both modes.  In
-        # gatekeeping mode the gate is already origin, so this env var
-        # is online-mode-only.  Consumed by init-ssh-and-repo.sh.
-        env["GATE_REMOTE_URL"] = gate_url
-    if project.upstream_url:
-        env["CODE_REPO"] = project.upstream_url
-        if project.default_branch:
-            env["GIT_BRANCH"] = project.default_branch
+    if not gate_repo.exists():
+        raise SystemExit(
+            f"Git gate missing for project '{project.name}'. "
+            f"Run 'terok project gate-sync {project.name}' before repository initialization."
+        )
+    token = token_source()
+    gate_url = _gate_url(gate_repo, gate_base, gate_port, token)
+    env["CLONE_FROM"] = gate_url
+    env["TEROK_GATE_TOKEN"] = token
+    # Surface the gate as a named "gate" remote alongside origin
+    # (which points at upstream).  The agent can push WIP branches
+    # host-locally without going to upstream — a free checkpoint
+    # that makes the gate's role coherent across both modes.  In
+    # gatekeeping mode the gate is already origin, so this env var
+    # is online-mode-only.  Consumed by init-ssh-and-repo.sh.
+    env["GATE_REMOTE_URL"] = gate_url
+    env["CODE_REPO"] = project.upstream_url
+    if project.default_branch:
+        env["GIT_BRANCH"] = project.default_branch
     return env
 
 
@@ -283,6 +288,10 @@ def _security_mode_env_and_volumes(
     wires a gate URL.
     """
     volumes: list[VolumeSpec] = []
+    if not project.gate_enabled:
+        if project.upstream_url:
+            print("Warning: Gate is disabled; skipping project repository setup.", file=sys.stderr)
+        return {}, volumes
     gate_base = cfg.gate_base_path
     gate_port = _resolve_gate_port()
 

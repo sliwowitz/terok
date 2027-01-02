@@ -190,6 +190,7 @@ class TestTask:
         with project_env(
             f"project:\n  id: {project_name}\n  security_class: online\ngit:\n  upstream_url: {EXAMPLE_UPSTREAM_URL}\n",
             project_name=project_name,
+            with_gate=True,
         ):
             project = load_project(project_name)
             tid = task_new(project_name)
@@ -199,7 +200,7 @@ class TestTask:
             assert first["TEROK_INITIAL_CLONE"] == "1"
             assert not grant.exists()
             second, *_ = build_task_env_and_volumes(project, tid)
-            assert "TEROK_INITIAL_CLONE" not in second
+            assert second["TEROK_INITIAL_CLONE"] == "0"
 
     @staticmethod
     def _patch_task_meta(ctx, project_name: str, tid: str, **updates) -> None:
@@ -460,7 +461,7 @@ class TestTask:
         """Task containers receive the resolved Git authorship mode."""
         project_name = "proj_authorship_env"
         with project_env(
-            f"project:\n  id: {project_name}\n  security_class: online\ngit:\n  upstream_url: https://example.com/repo.git\n  authorship: human-agent\n",
+            f"project:\n  id: {project_name}\n  security_class: online\ngit:\n  authorship: human-agent\n",
             project_name=project_name,
         ):
             env, _volumes, _, _context = build_task_env_and_volumes(
@@ -601,11 +602,12 @@ class TestTask:
 
     @staticmethod
     def _first_launch_project(project_name: str):
-        """Create an online project that requests one clone without a local gate."""
+        """Create an online project that requests one clone through a local gate."""
         return project_env(
             f"project:\n  id: {project_name}\n  security_class: online\ngit:\n  upstream_url: {EXAMPLE_UPSTREAM_URL}\n",
             project_name=project_name,
             with_config_file=True,
+            with_gate=True,
             clear_env=True,
         )
 
@@ -729,7 +731,7 @@ class TestTask:
 
             first, retry = launch.call_args_list
             assert first.kwargs["env"]["TEROK_INITIAL_CLONE"] == "1"
-            assert "TEROK_INITIAL_CLONE" not in retry.kwargs["env"]
+            assert retry.kwargs["env"]["TEROK_INITIAL_CLONE"] == "0"
             assert ("TEROK_UNRESTRICTED" in retry.kwargs["env"]) is bool(override)
             meta, _ = load_task_meta(project_name, task_id)
             assert meta["mode"] == "toad"
@@ -790,7 +792,7 @@ class TestTask:
         """task_run_toad passes toad the task's own name under ``.localhost`` and the host port."""
         project_name = "proj_toad_url"
         with project_env(
-            f"project:\n  id: {project_name}\n  security_class: online\n",
+            f"project:\n  id: {project_name}\n  security_class: online\ngit:\n  upstream_url: {EXAMPLE_UPSTREAM_URL}\n",
             project_name=project_name,
             with_config_file=True,
             with_gate=True,
@@ -1146,7 +1148,7 @@ class TestTask:
             )
 
             # Verify EXTERNAL_REMOTE_URL is NOT set when expose_external_remote is false
-            assert "EXTERNAL_REMOTE_URL" not in env
+            assert env["EXTERNAL_REMOTE_URL"] == ""
             # Verify gatekeeping mode settings are still correct
             assert "http://" in env["CODE_REPO"]
             assert _gate_repo_fragment(project_name) in env["CODE_REPO"]
@@ -1170,7 +1172,7 @@ class TestTask:
             )
 
             # Verify EXTERNAL_REMOTE_URL is NOT set when upstream_url is missing
-            assert "EXTERNAL_REMOTE_URL" not in env
+            assert env["EXTERNAL_REMOTE_URL"] == ""
             # Verify gatekeeping mode settings are still correct
             assert "http://" in env["CODE_REPO"]
             assert _gate_repo_fragment(project_name) in env["CODE_REPO"]

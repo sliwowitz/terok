@@ -117,7 +117,8 @@ def test_generate_dockerfiles_outputs_expected_files_and_content() -> None:
         assert 'cat /tmp/terok-bash-banner.sh >> "$bashrc"' in l1_cli_content
         assert "SSH_KEY_NAME" not in l2_content
         assert "{{DEFAULT_BRANCH}}" not in l2_content
-        assert f'CODE_REPO="{UPSTREAM_URL}"' in l2_content
+        assert "CODE_REPO" not in l2_content
+        assert "GIT_BRANCH" not in l2_content
         assert any(path.is_file() for path in (out_dir / "scripts").iterdir())
 
 
@@ -126,7 +127,7 @@ def test_generate_dockerfiles_uses_gatekeeping_code_repo() -> None:
     with image_project("proj_gated", security_class="gatekeeping"):
         generate_dockerfiles("proj_gated")
         content = (build_dir() / "proj_gated" / "L2.Dockerfile").read_text(encoding="utf-8")
-        assert 'CODE_REPO="file:///git-gate/gate.git"' in content
+        assert "CODE_REPO" not in content
         assert f'CODE_REPO="{UPSTREAM_URL}"' not in content
 
 

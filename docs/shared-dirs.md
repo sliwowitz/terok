@@ -62,6 +62,12 @@ no automatic SELinux relabel: append `z` or `Z` only when intended, because a
 relabel changes host metadata even on a read-only bind. Example:
 `~/reference:/reference:ro,z`.
 
+Managed Git initialization requires an enabled Gate and an assigned repository.
+With Gate disabled, project repository setup is skipped with a warning; there
+is no direct-clone fallback. An enabled Gate without its required mirror fails
+with a `terok project gate-sync` hint. Arbitrary additional binds are never
+scanned or initialized as repositories.
+
 ## Project share
 
 The CLI and TUI new-project wizards enable **Share a writable folder across

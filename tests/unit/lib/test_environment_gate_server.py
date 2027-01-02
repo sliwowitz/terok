@@ -197,18 +197,22 @@ def test_online_gate_uses_clone_from_and_gate_remote() -> None:
     assert gate_mounts(volumes) == []
 
 
-def test_online_without_gate_has_no_clone_from() -> None:
-    """Online mode without a gate mirror clones directly from upstream only."""
-    _project, env, volumes = resolve_security_env(
-        _ONLINE_YAML,
+def test_online_without_gate_refuses_direct_clone() -> None:
+    """An assigned repository cannot bypass a requested but missing Gate mirror."""
+    with pytest.raises(SystemExit, match="Git gate missing"):
+        resolve_security_env(_ONLINE_YAML, project_name="online-proj", with_gate=False)
+
+
+def test_disabled_gate_skips_repository_setup(capsys) -> None:
+    """Disabling Gate disables managed Git setup rather than allowing a direct clone."""
+    _, env, volumes = resolve_security_env(
+        _ONLINE_YAML + "gate:\n  enabled: false\n",
         project_name="online-proj",
-        with_gate=False,
+        with_gate=True,
     )
-    assert "CLONE_FROM" not in env
-    assert "GATE_REMOTE_URL" not in env
-    assert "TEROK_GATE_TOKEN" not in env
-    assert env["CODE_REPO"] == "https://example.com/repo.git"
-    assert gate_mounts(volumes) == []
+    assert env == {}
+    assert volumes == []
+    assert "skipping project repository setup" in capsys.readouterr().err
 
 
 def test_gatekeeping_does_not_set_gate_remote_url() -> None:
