@@ -301,6 +301,7 @@ class TestCmdConnectResolvesTaskIdPrefix:
         calls: list[tuple[str, object]] = []
 
         monkeypatch.setattr(acp_mod, "_check_experimental_ack", lambda: calls.append(("ack", None)))
+        monkeypatch.setattr(acp_mod, "_connect_direct", lambda *a, **kw: False)
 
         def _stub_resolve(project_name: str, prefix: str) -> str:
             calls.append(("resolve", (project_name, prefix)))
@@ -459,3 +460,66 @@ class TestDispatch:
         with mock.patch.object(acp_mod, "_cmd_connect") as m:
             assert acp_mod.dispatch(args) is True
         m.assert_called_once_with("alpha", "t1")
+
+
+class TestDirectKitConnect:
+    """Kit attach bypasses legacy aggregation and returns only protocol on stdout."""
+
+    def test_direct_attach_never_spawns_daemon(self, monkeypatch):
+        """The selected endpoint and guest-path mode survive task-prefix resolution."""
+        monkeypatch.setattr(acp_mod, "_check_experimental_ack", lambda: None)
+        monkeypatch.setattr(acp_mod, "resolve_task_id", lambda *a: "resolved")
+        connect = Mock(return_value=True)
+        spawn = Mock()
+        monkeypatch.setattr(acp_mod, "_connect_direct", connect)
+        monkeypatch.setattr(acp_mod, "_spawn_daemon", spawn)
+        acp_mod._cmd_connect("project", "prefix", agent="codex", guest_only=True)
+        connect.assert_called_once_with("project", "resolved", agent="codex", guest_only=True)
+        spawn.assert_not_called()
+
+    @pytest.mark.parametrize("status, expected", [(0, True), (None, False)])
+    def test_direct_success_or_native_fallback(self, monkeypatch, status, expected):
+        """No new daemon is required and SIGTERM handling is restored afterward."""
+        import signal
+
+        from terok.lib.api import agents
+
+        previous = signal.getsignal(signal.SIGTERM)
+        connect = Mock(return_value=status)
+        monkeypatch.setattr(agents, "connect_task_acp", connect)
+        assert acp_mod._connect_direct("p", "t", agent="codex", guest_only=True) is expected
+        assert signal.getsignal(signal.SIGTERM) == previous
+        assert connect.call_args.kwargs["stdin"] is sys.stdin.buffer
+        assert connect.call_args.kwargs["stdout"] is sys.stdout.buffer
+        assert connect.call_args.kwargs["stderr"] is sys.stderr.buffer
+
+    @pytest.mark.parametrize("status, expected", [(17, 17), (-15, 143)])
+    def test_adapter_exit_status_propagates(self, monkeypatch, status, expected):
+        """Failure and signal-derived return codes are not discarded."""
+        from terok.lib.api import agents
+
+        monkeypatch.setattr(agents, "connect_task_acp", Mock(return_value=status))
+        with pytest.raises(SystemExit) as exc:
+            acp_mod._connect_direct("p", "t", agent=None, guest_only=False)
+        assert exc.value.code == expected
+
+    def test_preflight_error_is_stderr_only(self, monkeypatch, capsys):
+        """A missing or ambiguous endpoint never injects invalid JSON on stdout."""
+        from terok.lib.api import agents
+
+        monkeypatch.setattr(
+            agents, "connect_task_acp", Mock(side_effect=ValueError("select --agent"))
+        )
+        with pytest.raises(SystemExit):
+            acp_mod._connect_direct("p", "t", agent=None, guest_only=False)
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert "select --agent" in captured.err
+
+    def test_sigterm_unwinds_owned_exec(self):
+        """Runtime cleanup receives SystemExit, not a task-stop instruction."""
+        import signal
+
+        with pytest.raises(SystemExit) as exc:
+            acp_mod._terminate_direct(signal.SIGTERM, None)
+        assert exc.value.code == 143

@@ -2170,6 +2170,48 @@ launch:
 
 ---
 
+## Experimental Kit ACP attach
+
+Attach an ACP editor to an **existing running Kit task**:
+
+```bash
+terok acp list my-project
+terok --experimental acp connect my-project TASK_ID --agent codex
+```
+
+`--agent` selects a declared endpoint, not a model. It is optional when the
+Kit image declares exactly one endpoint. Listing reads the task's actual image
+metadata; it does not probe models or test provider authentication. The adapter
+and editor own model selection, protocol negotiation, and session IDs. Native
+non-Kit tasks keep the existing socket/aggregator route.
+
+For host-editor file navigation, launch the task with an explicit shared
+`--workspace` and open that **same directory** in the editor. Host and guest
+paths need not match: session cwd and additional roots preserve relative
+subdirectories. Extra bind mounts do not automatically become editor-visible;
+a nested mount hides the corresponding parent mapping. Merely opening another
+checkout of the same repository does not establish a shared tree.
+
+For sealed storage or an independent guest checkout, use a guest-aware client:
+
+```bash
+terok --experimental acp connect my-project TASK_ID --agent codex --guest-only
+```
+
+Here the client sends guest-native absolute paths such as `/workspace`.
+Host-editor file navigation is not provided. Both modes disable ACP host
+filesystem and terminal callbacks; the adapter must perform tools inside the
+guest. Only declared path fields are translated, never prompt text, arbitrary
+tool payloads, or command arguments. Unmapped guest diffs are shown as text,
+not clickable host file edits.
+
+The connection uses stdio without a TTY, keeps diagnostics on stderr, and
+returns the adapter's exit status. Disconnecting or terminating the connection
+does not stop or delete the task. This remains experimental Kit execution
+under terok's security model, not a claim of Kit security conformance.
+
+---
+
 ## Tips
 
 - **Show resolved paths:** `terok config paths`

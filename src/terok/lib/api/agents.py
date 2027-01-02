@@ -76,6 +76,7 @@ if TYPE_CHECKING:
         store_api_key as store_api_key,
         write_initial_prompt as write_initial_prompt,
     )
+    from terok.lib.orchestration.acp import connect_task_acp as connect_task_acp
     from terok.lib.orchestration.agent_config import (
         import_opencode_config as import_opencode_config,
         opencode_import_target as opencode_import_target,
@@ -114,6 +115,7 @@ _LAZY: dict[str, str] = {
     "build_images": "terok.lib.orchestration.image",
     "bundled_default_instructions": "terok.lib.integrations.executor",
     "clean_leaked_credentials": "terok.lib.domain.auth",
+    "connect_task_acp": "terok.lib.orchestration.acp",
     "ensure_sandbox_ready": "terok.lib.integrations.executor",
     "exposed_login_entries": "terok.lib.domain.auth",
     "find_host_auth_image": "terok.lib.domain.auth",
@@ -156,6 +158,7 @@ __all__ = [
     "auth_provider_aliases",
     "available_auth_modes",
     "bundled_default_instructions",
+    "connect_task_acp",
     "ensure_sandbox_ready",
     "get_agent",
     "write_initial_prompt",

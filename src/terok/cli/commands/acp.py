@@ -3,10 +3,9 @@
 
 """Per-task ACP endpoint commands: ``terok acp list`` / ``terok acp connect``.
 
-The ``acp`` group is the user-facing surface for the per-task ACP
-proxy: each running task gets a Unix socket that aggregates the
-container's in-image agents (claude, codex, …) behind ACP's standard
-model selector as namespaced ``agent:model`` ids.
+Kit tasks attach directly to one declared adapter command over stdio.
+Native tasks retain their per-task Unix-socket aggregator, which offers
+in-image agents behind namespaced ``agent:model`` selectors.
 
 This module owns only the orchestration glue terok adds on top of
 ``terok-executor``'s host-proxy daemon:
@@ -31,6 +30,7 @@ from __future__ import annotations
 import argparse
 import os
 import select
+import signal
 import socket
 import subprocess  # nosec B404 - only used with explicit argv (no shell, no untrusted input)
 import sys
@@ -82,10 +82,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
     p_connect = sub.add_parser(
         "connect",
-        help="Connect stdio to a task's ACP socket (spawning the daemon if needed)",
+        help="Attach stdio to a task's ACP endpoint (direct for Kit tasks)",
     )
     add_project_name(p_connect)
     add_task_id(p_connect)
+    p_connect.add_argument(
+        "--agent", help="Select a declared Kit ACP endpoint (required if ambiguous)"
+    )
+    p_connect.add_argument(
+        "--guest-only",
+        action="store_true",
+        help="Use guest-native paths without an editor workspace map",
+    )
 
 
 def dispatch(args: argparse.Namespace) -> bool:
@@ -95,7 +103,10 @@ def dispatch(args: argparse.Namespace) -> bool:
     if args.acp_cmd == "list":
         _cmd_list(getattr(args, "project_name", None))
     elif args.acp_cmd == "connect":
-        _cmd_connect(args.project_name, args.task_id)
+        options = {
+            key: value for key in ("agent", "guest_only") if (value := getattr(args, key, None))
+        }
+        _cmd_connect(args.project_name, args.task_id, **options)
     return True
 
 
@@ -108,7 +119,7 @@ def _cmd_list(project_name_filter: str | None) -> None:
     # ``from __future__ import annotations`` (top of module) makes the
     # ACPEndpointStatus reference below a deferred string — no runtime
     # import needed, so the executor stays out of the cold-start path.
-    rows: list[tuple[str, str, ACPEndpointStatus, str | None, Path]] = []
+    rows: list[tuple[str, str, ACPEndpointStatus, str | None, Path | None]] = []
     for project in projects:
         for ep in project.acp_endpoints():
             rows.append((ep.project_name, ep.task_id, ep.status, ep.bound_agent, ep.socket_path))
@@ -128,7 +139,7 @@ def _cmd_list(project_name_filter: str | None) -> None:
         bound_disp = bound or "-"
         print(
             f"{pid:<{width_pid}}  {tid:<{width_tid}}  "
-            f"{status.value:<{width_sta}}  {bound_disp:<6} {path}"
+            f"{status.value:<{width_sta}}  {bound_disp:<6} {path or 'stdio'}"
         )
 
 
@@ -148,15 +159,9 @@ def _projects_to_show(project_name_filter: str | None) -> list[Project]:
 def _check_experimental_ack() -> None:
     """Refuse to run ``acp connect`` unless experimental features are enabled.
 
-    Why experimental: by default the IDE has no view into the agent's
-    in-container filesystem, so a connecting IDE sees *zero* of the
-    agent's edits.  The only working live-view today comes from the
-    user deliberately pointing their IDE at the per-task
-    ``workspace-dangerous`` folder; that folder's lifecycle and risk
-    profile are documented in the general terok design — not an
-    ACP-specific concern.  Until ACP ``fs/*`` callbacks land or a
-    sandbox-friendly shared view ships, the protocol's usefulness
-    here is limited.
+    An editor does not automatically share the guest filesystem. Kit attach
+    maps an explicitly shared workspace, or requires a guest-aware client;
+    it never delegates guest filesystem/terminal callbacks to the host.
 
     Gates on the codebase's standard experimental axis
     ([`is_experimental`][terok.lib.core.config.is_experimental] — ``--experimental`` flag or
@@ -166,11 +171,9 @@ def _check_experimental_ack() -> None:
     if is_experimental():
         return
     sys.stderr.write(
-        "terok acp: experimental.  By default the IDE has no view into the\n"
-        "agent's filesystem, so functionality is limited.  Pointing the IDE\n"
-        "at the task's workspace-dangerous folder (see terok docs for the\n"
-        "design rationale) gives a working live-view; ACP fs/* callbacks\n"
-        "and a sandbox-friendly shared view are on the roadmap.\n"
+        "terok acp: experimental. An editor needs a shared workspace or\n"
+        "guest-native paths; independent checkouts are not the same tree.\n"
+        "Kit connections disable host filesystem and terminal callbacks.\n"
         "\n"
         "Pass --experimental, or set experimental: true in config.yml,\n"
         "to proceed.\n"
@@ -178,17 +181,24 @@ def _check_experimental_ack() -> None:
     raise SystemExit(2)
 
 
-def _cmd_connect(project_name: str, task_id: str) -> None:
-    """Bridge the caller's stdio to a task's ACP socket.
+def _cmd_connect(
+    project_name: str, task_id: str, *, agent: str | None = None, guest_only: bool = False
+) -> None:
+    """Attach direct Kit stdio, or preserve the native task's socket bridge.
 
     Refuses to run unless [`_check_experimental_ack`][terok.cli.commands.acp._check_experimental_ack] passes.
-    Otherwise spawns the executor's per-container ACP daemon if the
+    Kit tasks execute one declared endpoint without model probing. Native
+    tasks spawn the executor's per-container ACP daemon if the
     socket is not already live, waits for it to bind, then runs the
     in-process pump (stdin → AF_UNIX socket, socket → stdout) until
     either side reaches EOF.
     """
     _check_experimental_ack()
     task_id = resolve_task_id(project_name, task_id)
+    if _connect_direct(project_name, task_id, agent=agent, guest_only=guest_only):
+        return
+    if agent is not None or guest_only:
+        _fail("--agent and --guest-only require a Kit task with a direct ACP endpoint")
     sock_path = acp_socket_path(project_name, task_id)
     log_path = acp_log_path(project_name, task_id)
     if not acp_socket_is_live(sock_path):
@@ -197,6 +207,41 @@ def _cmd_connect(project_name: str, task_id: str) -> None:
             sock_path, timeout=_DAEMON_BIND_TIMEOUT_SEC, daemon=daemon, log_path=log_path
         )
     _inprocess_pump(sock_path, log_path=log_path)
+
+
+def _connect_direct(
+    project_name: str, task_id: str, *, agent: str | None, guest_only: bool
+) -> bool:
+    """Attach Kit stdio without a daemon, keeping diagnostics and signals separate."""
+    from ...lib.api.agents import connect_task_acp
+
+    previous = signal.signal(signal.SIGTERM, _terminate_direct)
+    try:
+        status = connect_task_acp(
+            project_name,
+            task_id,
+            agent=agent,
+            guest_only=guest_only,
+            stdin=sys.stdin.buffer,
+            stdout=sys.stdout.buffer,
+            stderr=sys.stderr.buffer,
+        )
+        if status is None:
+            return False
+        if status:
+            raise SystemExit(status if status > 0 else 128 - status)
+        return True
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, ValueError, RuntimeError) as exc:
+        _fail(str(exc))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _terminate_direct(signum: int, _frame: object) -> NoReturn:
+    """Unwind the runtime-owned exec process without stopping the attached task."""
+    raise SystemExit(128 + signum)
 
 
 def _spawn_daemon(

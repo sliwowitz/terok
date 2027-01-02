@@ -241,6 +241,7 @@ depends_on = [
     "terok.lib.core.instructions",
     "terok.lib.domain.auth",
     "terok.lib.integrations.executor",
+    "terok.lib.orchestration.acp",
     "terok.lib.orchestration.agent_config",
     "terok.lib.orchestration.image",
 ]
@@ -336,6 +337,7 @@ path = "terok.lib.domain.project"
 layer = "domain"
 depends_on = [
     "terok.lib.domain.auth",
+    "terok.lib.orchestration.acp",
     "terok.lib.orchestration.agent_config",
     "terok.lib.orchestration.image",
     "terok.lib.domain.project_state",
@@ -437,6 +439,18 @@ depends_on = [
 ]
 
 # ── ORCHESTRATION LAYER ───────────────────────────────────────────
+
+[[modules]]
+path = "terok.lib.orchestration.acp"
+layer = "orchestration"
+depends_on = [
+    "terok.lib.core.config",
+    "terok.lib.core.projects",
+    "terok.lib.core.runtime",
+    "terok.lib.integrations.executor",
+    "terok.lib.integrations.sandbox",
+    "terok.lib.orchestration.tasks",
+]
 #
 # ·· containers ··  Container lifecycle, env/volumes, Dockerfiles
 #

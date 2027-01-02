@@ -365,19 +365,19 @@ class ACPEndpoint:
     task_id: str
     """The task this endpoint serves."""
 
-    socket_path: Path
+    socket_path: Path | None
     """Where the proxy daemon would bind (or has bound) the socket.
 
     The path is computed deterministically from the task id and may not
     yet exist on disk — [`status`][terok.lib.domain.task.Task.status] records whether it does.
+    ``None`` for a direct stdio Kit endpoint, which has no daemon socket.
     """
 
     status: ACPEndpointStatus
     """Live state — ``active``, ``ready``, or ``unsupported``."""
 
     bound_agent: str | None = None
-    """Set only when ``status == ACTIVE`` and the daemon has bound an
-    agent for the open session; ``None`` otherwise."""
+    """Bound native agent, or the declared endpoint name for direct Kit stdio."""
 
 
 def _read_bound_agent(project_name: str, task_id: str) -> str | None:
@@ -796,7 +796,7 @@ class Project:
         return [Task(self._config, m) for m in metas]
 
     def acp_endpoints(self) -> list[ACPEndpoint]:
-        """Return one [`ACPEndpoint`][terok.lib.domain.project.ACPEndpoint] per running task.
+        """List [`ACPEndpoint`][terok.lib.domain.project.ACPEndpoint] declarations for running tasks.
 
         Cheap discovery surface — walks running tasks, classifies each
         endpoint as ``active`` (daemon up, socket bound), ``ready``
@@ -804,16 +804,17 @@ class Project:
         spawn on first connect), or ``unsupported`` (no agents authed
         for this task's image; connect would fail).
 
-        No probing, no socket traffic — one credential-DB read for
-        the whole listing, one ``Sandbox`` instance shared across
-        tasks, and image-label lookups memoised by image-id (most
-        tasks share an image).  ``terok acp list`` and the TUI panel
-        share this entry point.
+        Kit tasks return one direct row per declared adapter from their
+        actual image, without a model probe or credential-DB read. ``ready``
+        means a declared command, not verified remote authentication. Native
+        tasks retain one aggregated row and share one credential-DB read.
+        ``terok acp list`` and the TUI panel share this entry point.
         """
         running = self.list_tasks(status="running")
         if not running:
             return []
         from terok.lib.integrations.sandbox import Sandbox
+        from terok.lib.orchestration.acp import kit_task_acp_endpoints
 
         # One DB read + one Sandbox + per-image label cache for the
         # whole listing.  Scope-aware: a project with
@@ -823,11 +824,28 @@ class Project:
         # ``stored_credential_entries`` translates the vault's provider
         # keys (anthropic, github) into the agent names the image label
         # speaks — raw vault keys never intersect the label.
-        authed = set(stored_credential_entries(self._config.credential_set))
+        authed: set[str] | None = None
         sandbox = Sandbox(config=make_sandbox_config())
         label_cache: dict[str, set[str]] = {}
         out: list[ACPEndpoint] = []
         for task in running:
+            kit_endpoints = kit_task_acp_endpoints(self._config.name, task.id, task.mode)
+            if kit_endpoints is not None:
+                out.extend(
+                    ACPEndpoint(
+                        project_name=self._config.name,
+                        task_id=task.id,
+                        socket_path=None,
+                        status=ACPEndpointStatus.READY
+                        if kit_endpoints
+                        else ACPEndpointStatus.UNSUPPORTED,
+                        bound_agent=agent,
+                    )
+                    for agent in kit_endpoints or {None: None}
+                )
+                continue
+            if authed is None:
+                authed = set(stored_credential_entries(self._config.credential_set))
             sock = acp_socket_path(self._config.name, task.id)
             sock_exists = sock.exists()
             bound = _read_bound_agent(self._config.name, task.id) if sock_exists else None

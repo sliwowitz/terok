@@ -174,6 +174,7 @@ class TestAuthedVocabulary:
         task = _FakeTask("t1", mode="cli")
         with (
             mock.patch.object(Project, "list_tasks", return_value=[task]),
+            mock.patch("terok.lib.orchestration.acp.kit_task_acp_endpoints", return_value=None),
             mock.patch("terok.lib.domain.project.make_sandbox_config"),
             mock.patch("terok.lib.integrations.sandbox.Sandbox"),
             # Label side pinned to its real vocabulary: agent names, as
@@ -197,6 +198,7 @@ class TestAuthedVocabulary:
         task = _FakeTask("t1", mode="cli")
         with (
             mock.patch.object(Project, "list_tasks", return_value=[task]),
+            mock.patch("terok.lib.orchestration.acp.kit_task_acp_endpoints", return_value=None),
             mock.patch("terok.lib.domain.project.make_sandbox_config"),
             mock.patch("terok.lib.integrations.sandbox.Sandbox"),
             mock.patch(
@@ -239,3 +241,27 @@ class TestACPEndpointDataclass:
         )
         assert ep.status is ACPEndpointStatus.ACTIVE
         assert ep.bound_agent == "claude"
+
+
+def test_kit_discovery_lists_declared_agents_without_vault_or_probe():
+    """Direct declarations do not depend on the native roster's authentication map."""
+    project = Project(
+        SimpleNamespace(name="proj", security_class="online", credential_set="default")
+    )
+    task = _FakeTask("t1", mode="cli")
+    with (
+        mock.patch.object(Project, "list_tasks", return_value=[task]),
+        mock.patch(
+            "terok.lib.orchestration.acp.kit_task_acp_endpoints",
+            return_value={"codex": object(), "pi": object()},
+        ),
+        mock.patch("terok.lib.domain.project.make_sandbox_config"),
+        mock.patch("terok.lib.integrations.sandbox.Sandbox"),
+        mock.patch("terok.lib.domain.project.stored_credential_entries") as credentials,
+        mock.patch("terok.lib.domain.project._task_has_any_authed_agent") as probe,
+    ):
+        endpoints = project.acp_endpoints()
+    assert [ep.bound_agent for ep in endpoints] == ["codex", "pi"]
+    assert all(ep.socket_path is None and ep.status is ACPEndpointStatus.READY for ep in endpoints)
+    credentials.assert_not_called()
+    probe.assert_not_called()
