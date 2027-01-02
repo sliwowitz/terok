@@ -302,7 +302,7 @@ class ProjectState(VerticalScroll):
         self._content = Static()
         super().__init__(self._content, **kwargs)
 
-    def update(self, content: Text) -> None:
+    def update(self, content: Text | str) -> None:
         """Replace the content while keeping the project's detail panel scrollable."""
         self._content.update(content)
 
