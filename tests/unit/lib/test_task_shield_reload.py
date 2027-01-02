@@ -71,6 +71,7 @@ def _task(
     ):
         roster_cls.shared.return_value = roster
         sandbox.return_value.config.interception = "off"
+        sandbox.return_value.mitm_preflight.return_value = "off"
         task_dir = load_project(_NAME).tasks_root / _TASK
         if shielded:
             (task_dir / "shield").mkdir(parents=True)
@@ -97,28 +98,39 @@ def test_reload_hands_shield_the_tiers_a_restart_would_and_returns_the_posture()
     assert call.args == (_CONTAINER, task.task_dir)
     assert call.kwargs["relay_only"] == (_VAULT_HOST,)
     assert "security_deny" not in call.kwargs
-    assert call.kwargs["interception"] == "off"
-    assert call.kwargs["relay_hosts"] == ()
+    assert "interception" not in call.kwargs
+    assert call.kwargs["relay_hosts"] == (_VAULT_HOST, _SHARED_HOST)
     assert call.kwargs["provider_allow"] == (_ROSTER_HOST, *EGRESS_SETS["python"])
     assert call.kwargs["project_allow"] == (_GIT_HOST, _LAN_ENTRY)
     assert call.kwargs["override"] == (_VAULT_HOST,)
 
 
-@pytest.mark.parametrize("scope", ["providers", "all"])
-def test_reload_distinguishes_shared_hosts_from_relay_only_destinations(scope: str) -> None:
-    """A shared API host may need interception without a blanket denial of direct access."""
+@pytest.mark.parametrize(
+    ("saved", "requested"),
+    [("off", "providers"), ("all", "off"), ("providers", "all"), ("all", "all")],
+)
+def test_reload_leaves_proxy_selection_to_the_retained_container(
+    saved: str, requested: str
+) -> None:
+    """Supply the roster, not today's proxy selection; report drift to the caller."""
+    warnings: list[str] = []
     with _task() as task:
-        task.sandbox.config.interception = scope
-        task_shield_reload(_NAME, _TASK)
+        task.sandbox.config.interception = requested
+        task.sandbox.mitm_preflight.return_value = saved
+        task_shield_reload(_NAME, _TASK, warning=warnings.append)
 
+    task.sandbox.mitm_preflight.assert_called_once_with(_CONTAINER)
     call = task.sandbox.shield_reload.call_args
-    assert call.kwargs["interception"] == scope
+    assert "interception" not in call.kwargs
     assert call.kwargs["relay_only"] == (_VAULT_HOST,)
     assert call.kwargs["relay_hosts"] == (_VAULT_HOST, _SHARED_HOST)
+    assert len(warnings) == int(saved != requested)
+    if warnings:
+        assert _CONTAINER in warnings[0] and "--recreate" in warnings[0]
 
 
-def test_reload_cannot_switch_the_retained_proxy() -> None:
-    """Changing the proxy requires recreating the container, not refreshing its firewall."""
+def test_reload_refuses_an_unverifiable_retained_proxy() -> None:
+    """An invalid grant must not reach the firewall."""
     with _task() as task:
         task.sandbox.mitm_preflight.side_effect = ValueError("recreate")
         with pytest.raises(ValueError, match="recreate"):

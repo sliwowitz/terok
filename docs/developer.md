@@ -413,6 +413,12 @@ against Shield's current policy rather than trusting a client-supplied
 hostname as a new destination. Only the broker needs the vault database
 to substitute a real credential.
 
+Proxy selection is a creation-time decision. The supervisor sidecar
+records the scope that matches the container's endpoints and CA mount.
+On restart or reload, sandbox checks it against Shield's recorded scope
+before replacing the policy. Terok supplies today's roster and egress
+tiers, not a new scope. Only recreation replaces the wiring.
+
 ### Shield (no host service)
 
 `terok-shield` runs no host-side service.  It installs two OCI hook

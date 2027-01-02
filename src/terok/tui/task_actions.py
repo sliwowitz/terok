@@ -145,7 +145,9 @@ def _shield_reload(project_name: str, task_id: str) -> str:
     """Apply the project's current policy to this task; return what that did, in words."""
     from terok.lib.api.shield import shield_reload_summary, task_shield_reload
 
-    return shield_reload_summary(task_id, task_shield_reload(project_name, task_id))
+    warnings: list[str] = []
+    posture = task_shield_reload(project_name, task_id, warning=warnings.append)
+    return "\n".join((shield_reload_summary(task_id, posture), *warnings))
 
 
 _ROTATION_NOTICE_TIMEOUT_S = 20.0

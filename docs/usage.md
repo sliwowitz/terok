@@ -869,17 +869,14 @@ to the vault broker. Keep it for the lightest setup and when clients
 pin certificates. To inspect web traffic without changing the clients'
 API endpoints, opt into a per-task TLS proxy on the host instead.
 
-Terok installs mitmproxy by default. To enable interception, select the
-proxy in `config.yml`:
+Terok installs mitmproxy by default. To try it in **one project**, enable
+`experimental: true` in the host's `config.yml` (or pass `--experimental`
+on launch, restart and Shield reload), then set this in `project.yml`:
 
 ```yaml
-experimental: true  # or pass --experimental on launch, restart and shield reload
-services:
-  mode: socket      # tcp works too
 vault:
   proxy: mitm
   mitm_scope: providers
-  mitm_observability: "off"
 ```
 
 - **`providers`** intercepts provider routes. Other destinations normally
@@ -889,15 +886,31 @@ vault:
   TCP ports 80 and 443. Shield still enforces the task's egress policy.
   Unrelated protocols such as SSH stay outside the proxy.
 
-Both use the same vault and task credentials. The task trusts its own
+Set the same keys in `config.yml` for host-wide defaults. A project
+inherits each omitted key independently. For example, `vault.proxy: native`
+keeps a project with pinned clients on the native forwarder even when the
+host defaults to MITM. Both `services.mode: socket` and `tcp` work.
+
+Switching proxies reuses the same vault and credentials. A MITM task trusts its own
 public CA certificate; the private key stays on the host. Clients that
 pin a certificate or ignore the task's trust bundle can fail. The
 proxy requires crun, `nsenter`, the vault, and Shield's live dnsmasq
 with nftset support. Shield blocks UDP 443 on intercepted routes.
-Recreate a task to change its proxy, scope, transport or observation
-settings; a plain restart or shield reload doesn't replace that wiring.
 
-**Observability is opt-in.** `off` adds no flow log or history; the
+**Existing containers keep their proxy and scope.** New containers pick
+up changes immediately. A plain restart, headless follow-up or Shield
+reload warns about a mismatch but keeps the original routing. Shield
+still applies today's egress policy. A retained MITM container still
+requires experimental opt-in, even after switching the project to native.
+Changing its transport or observation setting requires recreation.
+
+To switch an existing CLI or Toad task, run
+`terok task restart <project> <task> --recreate`. Save container-only work
+first, especially in sealed workspaces. Recreation discards the old
+task CA and any captures. For headless runs, start a new task instead.
+
+**Observability is opt-in.** Set `vault.mitm_observability` only in the
+host's `config.yml`. The default `"off"` adds no flow log or history; the
 existing Shield and vault audits are separate. `metadata` records the
 host, port, method and response status, not paths or headers. `capture`
 also samples up to 16 KiB per HTTP body or WebSocket message. The host

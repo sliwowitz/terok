@@ -46,6 +46,7 @@ from ...util.logging_utils import timed_phase
 from ..tasks import container_name, load_task_meta
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from ...core.project_model import ProjectConfig
@@ -200,13 +201,11 @@ def _refresh_shield_tiers(project: ProjectConfig, cname: str, task_dir: Path) ->
     with timed_phase(f"shield[{cname}]: refresh policy bundle"):
         try:
             sandbox = _sandbox(project)
-            interception = sandbox.config.interception
             sandbox.shield_refresh(
                 cname,
                 task_dir,
                 runtime=_rt.launch_runtime_arg(project),
-                interception=interception,
-                **_current_shield_tiers(project, interception),
+                **_current_shield_tiers(project),
             )
         except (RuntimeError, ValueError) as exc:
             raise SystemExit(
@@ -215,7 +214,7 @@ def _refresh_shield_tiers(project: ProjectConfig, cname: str, task_dir: Path) ->
             ) from exc
 
 
-def _current_shield_tiers(project: ProjectConfig, interception: str) -> dict[str, tuple[str, ...]]:
+def _current_shield_tiers(project: ProjectConfig) -> dict[str, tuple[str, ...]]:
     """The four shield tiers as today's roster and project config author them.
 
     The inputs a launch uses, keyed by the keyword sandbox takes each tier
@@ -234,14 +233,16 @@ def _current_shield_tiers(project: ProjectConfig, interception: str) -> dict[str
     project_allow, override = _compose_shield_tiers(project)
     return {
         "relay_only": egress.deny_to_vault,
-        "relay_hosts": egress.relay_hosts if interception != "off" else (),
+        "relay_hosts": egress.relay_hosts,
         "provider_allow": _shipped_allow(project, egress),
         "project_allow": project_allow,
         "override": override,
     }
 
 
-def task_shield_reload(project_name: str, task_id: str) -> ShieldState:
+def task_shield_reload(
+    project_name: str, task_id: str, *, warning: Callable[[str], None] | None = None
+) -> ShieldState:
     """Apply the project's current shield policy to a task's container now; return its posture.
 
     The reload gives a running task what its next restart would, without the
@@ -253,7 +254,8 @@ def task_shield_reload(project_name: str, task_id: str) -> ShieldState:
     So an entry added to ``shield.allow`` opens, and a removed one closes,
     while the task keeps running.  What the task was granted outside
     ``project.yml`` follows a restart too: its runtime overlay stays, a live
-    break-glass override ends.
+    break-glass override ends. The container keeps its original proxy wiring;
+    a change in the configured selection is reported to *warning* or stderr.
 
     Returns the posture kept.  ``OFFLINE`` says the container is stopped:
     the policy waits for its next start, which composes it anyway.
@@ -275,18 +277,16 @@ def task_shield_reload(project_name: str, task_id: str) -> ShieldState:
         raise RuntimeError(
             f"task {task_id} was created without the shield: it has no policy to reload"
         )
-    from .container import _sandbox
+    from .container import _preflight_retained_proxy, _sandbox
 
     with timed_phase(f"shield[{cname}]: reload policy"):
         sandbox = _sandbox(project)
-        sandbox.mitm_preflight(cname)
-        interception = sandbox.config.interception
+        _preflight_retained_proxy(sandbox, cname, warning=warning)
         return sandbox.shield_reload(
             cname,
             task_dir,
             runtime=_rt.launch_runtime_arg(project),
-            interception=interception,
-            **_current_shield_tiers(project, interception),
+            **_current_shield_tiers(project),
         )
 
 

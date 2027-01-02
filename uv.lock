@@ -3512,8 +3512,8 @@ wheels = [
 
 [[package]]
 name = "terok-executor"
-version = "0.6.2.dev572+g8a1e7b1fd"
-source = { git = "https://github.com/sliwowitz/terok-executor?rev=feat%2Ftransparent-vault#8a1e7b1fd527453b5b8d107e4aa6f831a87f71d1" }
+version = "0.6.2.dev573+g120f26738"
+source = { git = "https://github.com/sliwowitz/terok-executor?rev=feat%2Ftransparent-vault#120f267381078d88f159138290c5823be0c11915" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "jinja2" },
@@ -3528,8 +3528,8 @@ dependencies = [
 
 [[package]]
 name = "terok-sandbox"
-version = "0.8.1.dev580+g3ec6bedd2"
-source = { git = "https://github.com/sliwowitz/terok-sandbox?rev=feat%2Ftransparent-vault#3ec6bedd201674d427e1dc6beca93fbe9cc6cdac" }
+version = "0.8.1.dev581+ge82da20f1"
+source = { git = "https://github.com/sliwowitz/terok-sandbox?rev=feat%2Ftransparent-vault#e82da20f1fe19277944a16e3cbf4b1fe79684688" }
 dependencies = [
     { name = "aiohttp" },
     { name = "cryptography" },
@@ -3553,8 +3553,8 @@ mitm = [
 
 [[package]]
 name = "terok-shield"
-version = "0.11.1.dev450+g8d36af1ca"
-source = { git = "https://github.com/sliwowitz/terok-shield?rev=feat%2Ftransparent-vault#8d36af1ca631568c2c00fa9934a3ded28787c89e" }
+version = "0.11.1.dev451+g3c619f8c8"
+source = { git = "https://github.com/sliwowitz/terok-shield?rev=feat%2Ftransparent-vault#3c619f8c88860a02beeeb2a36faaff103c1d4bc1" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },

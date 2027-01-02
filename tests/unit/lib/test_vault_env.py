@@ -509,7 +509,7 @@ def test_materialize_with_the_vault_on_warns_about_an_unrouted_claude_login(tmp_
     with (
         patch(
             f"{env_module}.make_sandbox_config", return_value=SimpleNamespace(vault_proxy="mitm")
-        ),
+        ) as sandbox_config,
         patch(f"{env_module}._security_mode_env_and_volumes", return_value=({}, [])),
         patch("terok.lib.core.config.get_vault_bypass", return_value=False),
         patch(f"{env_module}._check_project_credentials_present"),
@@ -526,6 +526,7 @@ def test_materialize_with_the_vault_on_warns_about_an_unrouted_claude_login(tmp_
         TaskEnvironment(project, "1").materialize()
 
     leaked.assert_called_once()
+    sandbox_config.assert_called_once_with(project)
     assert assemble.call_args.args[0].vault_proxy == "mitm"
     assert assemble.call_args.args[0].vault_required
     (env, warned_roster, warned_project, selected), kwargs = warn.call_args

@@ -19,6 +19,7 @@ from terok.lib.integrations.sandbox import (
     BUNDLE_VERSION,
     RuntimeInspectionError,
     load_sidecar,
+    remove_container_state,
     resolve_container_shield_version,
 )
 
@@ -47,7 +48,7 @@ from .container import (
     _launch_lock,
     _podman_start,
     _preflight_launch_image,
-    _preflight_vault_proxy,
+    _preflight_retained_proxy,
     _print_login_instructions,
     _protocol_remedy,
     _repeat_startup_warnings,
@@ -325,10 +326,9 @@ def _preflight_retained_services(project: ProjectConfig, cname: str) -> None:
     sandbox must still be able to verify the grant the container retains.
     """
     _require_saved_wayland_experimental(cname)
-    _preflight_vault_proxy(project)
     try:
         sandbox = _sandbox(project)
-        sandbox.mitm_preflight(cname)
+        _preflight_retained_proxy(sandbox, cname)
         sandbox.wayland_preflight(cname)
     except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
@@ -673,6 +673,8 @@ def _recreate_in_place(
             raise SystemExit(f"Cannot safely replace {cname}: {exc}") from exc
     elif current.id is not None:
         _remove_for_recreation(project, task_id, current.id)
+    # The replacement reuses the name, not the old supervisor, CA or captures.
+    remove_container_state(cname, cfg=make_sandbox_config())
     if unrestricted is None:
         unrestricted = meta.get("unrestricted")
     # Recreation rewrites the sidecar from scratch, so debug mode is not

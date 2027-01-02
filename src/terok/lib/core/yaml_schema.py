@@ -489,6 +489,35 @@ class RawServicesProjectSection(BaseModel):
     )
 
 
+class RawVaultProjectSection(BaseModel):
+    """Project overrides for interception, not host-wide capture or credential policy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proxy: Literal["native", "mitm"] | None = Field(
+        default=None,
+        description=(
+            "Use the native vault forwarder or experimental transparent MITM proxy. "
+            "Unset inherits the global ``vault.proxy``"
+        ),
+    )
+    mitm_scope: Literal["providers", "all"] | None = Field(
+        default=None,
+        description=(
+            "Intercept provider traffic only or all allowed HTTP(S) traffic. "
+            "Unset inherits the global ``vault.mitm_scope``"
+        ),
+    )
+
+    @field_validator("proxy", "mitm_scope")
+    @classmethod
+    def _require_selection(cls, value: str | None) -> str:
+        """Only omission inherits: an empty selection must not enable interception."""
+        if value is None:
+            raise ValueError("Omit the key to inherit the global setting")
+        return value
+
+
 class RawCredentialsSection(BaseModel):
     """The ``credentials:`` section of project.yml.
 
@@ -574,6 +603,7 @@ class RawProjectYaml(BaseModel):
     run: RawProjectRunSection = Field(default_factory=RawProjectRunSection)
     shield: RawShieldProjectSection = Field(default_factory=RawShieldProjectSection)
     services: RawServicesProjectSection = Field(default_factory=RawServicesProjectSection)
+    vault: RawVaultProjectSection = Field(default_factory=RawVaultProjectSection)
     image: RawProjectImageSection = Field(default_factory=RawProjectImageSection)
     credentials: RawCredentialsSection = Field(default_factory=RawCredentialsSection)
     default_agent: str | None = Field(default=None, description=_DEFAULT_AGENT_DESCRIPTION)
@@ -603,6 +633,7 @@ class RawProjectYaml(BaseModel):
             "run",
             "shield",
             "services",
+            "vault",
             "image",
             "credentials",
             "agent",

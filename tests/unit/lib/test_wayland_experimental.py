@@ -89,6 +89,7 @@ def retained_task(tmp_path: Path, mock_runtime: MagicMock) -> Iterator[SimpleNam
         patch("terok.lib.orchestration.environment.load_project", return_value=project),
         patch.object(restart, "load_task_meta", return_value=(meta, tmp_path / "dossier.json")),
         patch.object(restart, "_sandbox") as sandbox,
+        patch.object(container, "_preflight_vault_proxy"),
         patch.object(restart, "make_sandbox_config") as sandbox_config,
         patch.object(restart, "load_sidecar", return_value=sidecar) as load_sidecar,
         patch.object(restart, "_validate_restart_preconditions") as preconditions,

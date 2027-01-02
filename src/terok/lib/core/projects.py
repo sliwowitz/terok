@@ -361,6 +361,8 @@ def _build_project_config(
         task_name_categories=raw.tasks.name_categories,
         services_mode=raw.services.mode or get_services_mode(),
         clearance=raw.services.clearance or get_services_clearance(),
+        vault_proxy=raw.vault.proxy,
+        mitm_scope=raw.vault.mitm_scope,
         shield_down_on_task_run=shield_down,
         shield_on_task_restart=shield_restart,
         shield_sets=None if raw.shield.sets is None else tuple(raw.shield.sets),

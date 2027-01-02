@@ -32,6 +32,12 @@ def upgrade_task(tmp_path: Path, mock_runtime: MagicMock) -> Iterator[SimpleName
         hook_post_start=None,
         is_sealed=False,
         wayland=WaylandMode.NONE,
+        vault_proxy=None,
+        mitm_scope=None,
+        services_mode="socket",
+        clearance="prompt",
+        aslr_control=False,
+        hosts_file="none",
     )
     mock_runtime.container.return_value.mounts = [
         (str(project.tasks_root / "1" / WORKSPACE_DANGEROUS_DIRNAME), str(WORKSPACE_ROOT))
@@ -54,6 +60,8 @@ def upgrade_task(tmp_path: Path, mock_runtime: MagicMock) -> Iterator[SimpleName
         image_protocol.return_value.labels = {}
         mock_runtime.container.return_value.removing_id.return_value = None
         sandbox.return_value.rm.return_value = [SimpleNamespace(removed=True)]
+        sandbox.return_value.config.interception = "off"
+        sandbox.return_value.mitm_preflight.return_value = "off"
         yield SimpleNamespace(
             project=project,
             meta=meta,
@@ -324,11 +332,72 @@ def test_service_preflight_preserves_task_before_any_restart_mutation(
 
 
 @pytest.mark.parametrize(
-    ("settings", "reason"),
+    ("saved", "requested", "retained_label", "requested_label"),
     [
-        ("vault: {proxy: mitm}", "requires the experimental flag"),
-        ("vault: {proxy: mitm, mitm_scope: unknown}", "invalid config"),
-        ("experimental: true\nvault: {proxy: mitm, bypass_no_secret_protection: true}", "bypass"),
+        ("off", "providers", "native", "mitm (providers)"),
+        ("all", "off", "mitm (all)", "native"),
+        ("providers", "all", "mitm (providers)", "mitm (all)"),
+    ],
+)
+@pytest.mark.parametrize("conditional", [False, True])
+def test_proxy_drift_warns_without_replacing_the_container(
+    upgrade_task: SimpleNamespace,
+    saved: str,
+    requested: str,
+    retained_label: str,
+    requested_label: str,
+    conditional: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Only the retained grant must be available to resume an otherwise current task."""
+    task = upgrade_task
+    task.container.state = "exited"
+    task.project.vault_proxy = "native" if requested == "off" else "mitm"
+    task.sandbox.config.interception = requested
+    task.sandbox.mitm_preflight.return_value = saved
+    with (
+        patch.object(restart, "_refresh_before_resume"),
+        patch.object(restart, "_start_and_report_restart") as resume,
+    ):
+        restart.task_restart(task.project.name, "1", recreate_if_needed=conditional)
+
+    resume.assert_called_once()
+    task.sandbox.rm.assert_not_called()
+    task.image_protocol.assert_not_called()
+    warning = capsys.readouterr().err
+    assert f"keeps its vault proxy {retained_label}" in warning
+    assert f"To use {requested_label}" in warning
+    assert warning.count("--recreate") == 1
+
+
+def test_recreation_applies_project_native_override_and_discards_old_proxy_state(
+    upgrade_task: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Switching back to native can replace a MITM task without experimental opt-in."""
+    task = upgrade_task
+    task.container.state = "exited"
+    task.project.vault_proxy = "native"
+    path = tmp_path / "config.yml"
+    path.write_text("vault: {proxy: mitm}")
+    monkeypatch.setenv("TEROK_CONFIG_FILE", str(path))
+    directory = container.make_sandbox_config().mitm_dir(f"{task.project.name}-cli-1")
+    directory.mkdir(parents=True)
+
+    restart.task_restart(task.project.name, "1", fresh=True)
+
+    task.sandbox.rm.assert_called_once()
+    task.cli.assert_called_once()
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize(
+    ("settings", "proxy", "reason"),
+    [
+        ("vault: {proxy: mitm}", None, "requires the experimental flag"),
+        ("vault: {proxy: native}", "mitm", "requires the experimental flag"),
+        ("vault: {proxy: mitm, mitm_scope: unknown}", None, "invalid config"),
+        ("vault: {mitm_scope: unknown}", "mitm", "invalid config"),
+        ("experimental: true\nvault: {bypass_no_secret_protection: true}", "mitm", "bypass"),
     ],
 )
 def test_invalid_proxy_selection_cannot_destroy_a_running_task(
@@ -336,11 +405,13 @@ def test_invalid_proxy_selection_cannot_destroy_a_running_task(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     settings: str,
+    proxy: str | None,
     reason: str,
 ) -> None:
     """A rejected proxy choice cannot fall back to native or tear down the old task."""
     task = upgrade_task
     task.container.state = "running"
+    task.project.vault_proxy = proxy
     path = tmp_path / "config.yml"
     path.write_text(settings)
     monkeypatch.setenv("TEROK_CONFIG_FILE", str(path))
@@ -635,8 +706,12 @@ def test_failed_removal_prevents_launch(upgrade_task, timeout):
     task.container.state = "exited"
     reason = "timed out after 120s" if timeout else "storage busy"
     task.sandbox.rm.return_value = [SimpleNamespace(removed=False, timed_out=timeout, error=reason)]
-    with pytest.raises(SystemExit, match=reason) as caught:
+    with (
+        patch.object(restart, "remove_container_state") as cleanup,
+        pytest.raises(SystemExit, match=reason) as caught,
+    ):
         restart.task_restart(task.project.name, "1", fresh=True)
+    cleanup.assert_not_called()
     assert task.container.id in str(caught.value)
     assert task.sandbox.rm.call_count == (2 if timeout else 1)
     task.cli.assert_not_called()

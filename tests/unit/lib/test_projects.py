@@ -182,6 +182,59 @@ def test_an_unknown_project_clearance_fails_the_load_naming_the_key() -> None:
             load_project("bad-clearance")
 
 
+@pytest.mark.parametrize("global_proxy", ["native", "mitm"])
+@pytest.mark.parametrize("proxy", [None, "native", "mitm"])
+@pytest.mark.parametrize("scope", [None, "providers", "all"])
+def test_project_proxy_and_scope_inherit_independently(
+    tmp_path: Path, global_proxy: str, proxy: str | None, scope: str | None
+) -> None:
+    """Only explicit selections override the host, never its capture or experimental settings."""
+    global_config = tmp_path / "config.yml"
+    global_config.write_text(
+        f"vault:\n  proxy: {global_proxy}\n  mitm_scope: all\n  mitm_observability: metadata\n"
+    )
+    yaml = project_yaml("vault-test")
+    if proxy or scope:
+        yaml += "vault:\n"
+    if proxy:
+        yaml += f"  proxy: {proxy}\n"
+    if scope:
+        yaml += f"  mitm_scope: {scope}\n"
+    with project_env(
+        yaml, project_name="vault-test", extra_env={"TEROK_CONFIG_FILE": str(global_config)}
+    ):
+        project = load_project("vault-test")
+        assert project.vault_proxy == proxy
+        assert project.mitm_scope == scope
+        sandbox = make_sandbox_config(project)
+        assert sandbox.vault_proxy == (proxy or global_proxy)
+        assert sandbox.mitm_scope == (scope or "all")
+        assert sandbox.mitm_observability == "metadata"
+        assert not sandbox.experimental
+        assert make_sandbox_config().vault_proxy == global_proxy
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("proxy", "unknown"),
+        ("mitm_scope", "any"),
+        ("proxy", "null"),
+        ("mitm_scope", "null"),
+        ("mitm_observability", "capture"),
+        ("bypass_no_secret_protection", "true"),
+        ("port", str(GATE_PORT)),
+        ("ssh_signer_port", str(SSH_PORT)),
+    ],
+)
+def test_project_vault_rejects_invalid_selections_and_host_settings(key: str, value: str) -> None:
+    """A malformed override must not silently select the global proxy or scope."""
+    yaml = project_yaml("bad-vault") + f"vault:\n  {key}: {value}\n"
+    with project_env(yaml, project_name="bad-vault"):
+        with pytest.raises(SystemExit, match=f"vault → {key}"):
+            load_project("bad-vault")
+
+
 class TestProject:
     """Tests for project loading/listing."""
 

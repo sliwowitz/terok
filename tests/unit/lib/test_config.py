@@ -12,6 +12,7 @@ import pytest
 from terok_sandbox import port_registry as reg
 
 from terok.lib.core import config as cfg, paths as _paths
+from terok.lib.core.project_model import ProjectConfig
 from terok.lib.util.net import PublicHost
 
 
@@ -559,13 +560,9 @@ def test_make_sandbox_config_project_overlay_pins_services_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A project overlay pins ``services_mode``; without it the global mode rules."""
-    from types import SimpleNamespace
-
     monkeypatch.setenv("TEROK_CONFIG_FILE", str(write_config(tmp_path, "")))
-    project = SimpleNamespace(
-        services_mode="tcp", clearance="prompt", aslr_control=False, hosts_file="none"
-    )
-    assert cfg.make_sandbox_config(project).services_mode == "tcp"  # type: ignore[arg-type]
+    project = ProjectConfig.model_construct(services_mode="tcp")
+    assert cfg.make_sandbox_config(project).services_mode == "tcp"
     assert cfg.make_sandbox_config().services_mode == "socket"
 
 
@@ -573,15 +570,11 @@ def test_make_sandbox_config_carries_the_clearance_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The project's resolved ``services.clearance`` rides to the sidecar; else the global one."""
-    from types import SimpleNamespace
-
     monkeypatch.setenv(
         "TEROK_CONFIG_FILE", str(write_config(tmp_path, "services:\n  clearance: mute\n"))
     )
-    project = SimpleNamespace(
-        services_mode="socket", clearance="off", aslr_control=False, hosts_file="none"
-    )
-    assert cfg.make_sandbox_config(project).clearance == "off"  # type: ignore[arg-type]
+    project = ProjectConfig.model_construct(clearance="off")
+    assert cfg.make_sandbox_config(project).clearance == "off"
     assert cfg.make_sandbox_config().clearance == "mute"
     assert cfg.get_services_clearance() == "mute"
 
@@ -595,15 +588,11 @@ def test_make_sandbox_config_carries_the_clearance_prompt_lifetime(
     sandbox config has to carry it.  terok validates the same key through
     clearance's schema, and the two reads must agree.
     """
-    from types import SimpleNamespace
-
     monkeypatch.setenv(
         "TEROK_CONFIG_FILE", str(write_config(tmp_path, "clearance:\n  verdict_ttl: 2h\n"))
     )
-    project = SimpleNamespace(
-        services_mode="socket", clearance="prompt", aslr_control=False, hosts_file="none"
-    )
-    assert cfg.make_sandbox_config(project).clearance_verdict_ttl == "2h"  # type: ignore[arg-type]
+    project = ProjectConfig.model_construct()
+    assert cfg.make_sandbox_config(project).clearance_verdict_ttl == "2h"
     assert cfg.make_sandbox_config().clearance_verdict_ttl == "2h"
     assert cfg._load_validated().clearance.verdict_ttl == "2h"
 

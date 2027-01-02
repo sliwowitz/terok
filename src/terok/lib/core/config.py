@@ -411,9 +411,9 @@ def make_sandbox_config(project: ProjectConfig | None = None) -> SandboxConfig:
     """Construct a `SandboxConfig` for sandbox operations.
 
     *project* overlays the per-project settings a launch must honour —
-    including ``services_mode``, ``clearance``, ``aslr_control`` and
-    ``hosts_file``. Omit it for project-agnostic operations (vault, state
-    paths, sickbay host checks), which read the global config alone.
+    including ``services_mode``, ``clearance``, ``aslr_control``, ``hosts_file``,
+    ``vault_proxy`` and ``mitm_scope``. Omit it for project-agnostic operations
+    (vault, state paths, sickbay host checks), which read the global config alone.
 
     Bridges terok's config layer (env vars → config.yml → XDG defaults) to
     sandbox's plain dataclass.  Sandbox uses its own ``state_dir`` default
@@ -449,8 +449,8 @@ def make_sandbox_config(project: ProjectConfig | None = None) -> SandboxConfig:
     return SandboxConfig(
         experimental=is_experimental(),
         vault_dir=vault_dir(),
-        vault_proxy=vault.proxy,
-        mitm_scope=vault.mitm_scope,
+        vault_proxy=(project and project.vault_proxy) or vault.proxy,
+        mitm_scope=(project and project.mitm_scope) or vault.mitm_scope,
         mitm_observability=vault.mitm_observability,
         gate_port=get_gate_server_port(),
         token_broker_port=get_vault_token_broker_port(),

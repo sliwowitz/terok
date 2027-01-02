@@ -167,6 +167,10 @@ class ProjectConfig(BaseModel):
     explicit string (``"UTC"``, ``"Europe/Prague"``) to override — including
     to pin containers to UTC for reproducible runs.
     """
+    vault_proxy: Literal["native", "mitm"] | None = None
+    """Project's ``vault.proxy`` override; ``None`` inherits the host selection."""
+    mitm_scope: Literal["providers", "all"] | None = None
+    """Project's ``vault.mitm_scope`` override; inherited independently of the proxy."""
     services_mode: Literal["tcp", "socket"] = "socket"
     """Effective host↔container IPC transport for this project's tasks.
 

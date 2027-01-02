@@ -15,7 +15,7 @@ import fcntl
 import math
 import shlex
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -233,12 +233,17 @@ def _preflight_launch_image(project: ProjectConfig, runtime: ContainerRuntime) -
 
 def _preflight_vault_proxy(project: ProjectConfig) -> None:
     """Reject an unavailable proxy before recreation can remove the task."""
-    cfg = make_sandbox_config()
+    cfg = make_sandbox_config(project)
+    # A schema error normally resets the whole config to defaults. Never
+    # silently drop or widen interception when inheriting a host selection.
+    vault = get_global_section("vault")
+    if (project.vault_proxy is None and vault.get("proxy", "native") != cfg.vault_proxy) or (
+        cfg.vault_proxy == "mitm"
+        and project.mitm_scope is None
+        and vault.get("mitm_scope", cfg.mitm_scope) != cfg.mitm_scope
+    ):
+        raise SystemExit("Cannot apply vault.proxy: fix the invalid config.yml first.")
     if cfg.vault_proxy == "native":
-        # A schema error normally resets the whole config to defaults. Never
-        # drop a request for interception on that account.
-        if get_global_section("vault").get("proxy", "native") != "native":
-            raise SystemExit("Cannot apply vault.proxy: fix the invalid config.yml first.")
         return
     require_experimental("vault.proxy: mitm")
     if get_vault_bypass():
@@ -249,6 +254,25 @@ def _preflight_vault_proxy(project: ProjectConfig) -> None:
         cfg.validate_interception(_rt.resolve_runtime_name(project))
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+
+
+def _preflight_retained_proxy(
+    sandbox: Sandbox, cname: str, *, warning: Callable[[str], None] | None = None
+) -> None:
+    """Validate the saved wiring and explain when a new container would differ."""
+    retained = sandbox.mitm_preflight(cname)
+    requested = sandbox.config.interception
+    if retained == requested:
+        return
+
+    def label(scope: str) -> str:
+        return "native" if scope == "off" else f"mitm ({scope})"
+
+    (warning or emit_warning)(
+        f"Warning: {cname} keeps its vault proxy {label(retained)}. "
+        f"To use {label(requested)}, recreate the CLI or Toad container "
+        "(TUI: R; CLI: terok task restart --recreate) or start a new headless task."
+    )
 
 
 def _protocol_remedy(project_name: str, error: InputProtocolMismatch) -> str:

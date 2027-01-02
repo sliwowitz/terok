@@ -851,7 +851,9 @@ class TestRefreshShieldTiers:
 
         (tmp_path / "shield").mkdir()
         egress = SimpleNamespace(
-            deny_to_vault=("api.anthropic.com",), provider_allow=("telemetry.example",)
+            deny_to_vault=("api.anthropic.com",),
+            relay_hosts=("api.anthropic.com",),
+            provider_allow=("telemetry.example",),
         )
         roster = MagicMock()
         roster.compose_egress.return_value = egress
@@ -867,7 +869,6 @@ class TestRefreshShieldTiers:
             patch("terok.lib.orchestration.task_runners.container._sandbox") as sandbox,
         ):
             roster_cls.shared.return_value = roster
-            sandbox.return_value.config.interception = "off"
             _refresh_shield_tiers(project, "ctr", tmp_path)
 
         sandbox.return_value.shield_refresh.assert_called_once_with(
@@ -875,8 +876,7 @@ class TestRefreshShieldTiers:
             tmp_path,
             runtime="crun",
             relay_only=("api.anthropic.com",),
-            interception="off",
-            relay_hosts=(),
+            relay_hosts=("api.anthropic.com",),
             provider_allow=("telemetry.example",),
             project_allow=("github.com",),
             override=(),
@@ -890,7 +890,7 @@ class TestRefreshShieldTiers:
         (tmp_path / "shield").mkdir()
         roster = MagicMock()
         roster.compose_egress.return_value = SimpleNamespace(
-            deny_to_vault=(), provider_allow=("telemetry.example",)
+            deny_to_vault=(), relay_hosts=(), provider_allow=("telemetry.example",)
         )
         project = self._project()
         project.shield_sets = ("python",)
@@ -905,7 +905,6 @@ class TestRefreshShieldTiers:
             patch("terok.lib.orchestration.task_runners.container._sandbox") as sandbox,
         ):
             roster_cls.shared.return_value = roster
-            sandbox.return_value.config.interception = "off"
             _refresh_shield_tiers(project, "ctr", tmp_path)
 
         kwargs = sandbox.return_value.shield_refresh.call_args.kwargs

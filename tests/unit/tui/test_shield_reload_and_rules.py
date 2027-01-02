@@ -9,6 +9,7 @@ Driven unbound on a ``SimpleNamespace`` app double, the way
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest import mock
@@ -76,9 +77,30 @@ def test_reload_applies_the_selected_tasks_policy_and_returns_what_it_did(
     assert action == "reload"
     with mock.patch(f"{_API}.task_shield_reload", return_value=ShieldState.DOWN) as reload:
         summary = shield_fn(_CONTAINER, _TASK_DIR)
-    reload.assert_called_once_with(_PROJECT, _TASK)
+    reload.assert_called_once_with(_PROJECT, _TASK, warning=mock.ANY)
     assert f"task {_TASK}" in summary
     assert "the shield stays down" in summary
+
+
+def test_reload_includes_the_retained_proxy_warning_in_the_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A warning from the worker reaches the operator alongside the retained posture."""
+    stub = _app_stub(monkeypatch)
+    message = "Warning: task retains its native vault proxy"
+
+    def reload_with_warning(*_: str, warning: Callable[[str], None]) -> ShieldState:
+        warning(message)
+        return ShieldState.DOWN
+
+    TaskActionsMixin._action_shield_reload(stub)
+    action, shield_fn = stub._action_shield_toggle.call_args.args
+    with mock.patch(f"{_API}.task_shield_reload", reload_with_warning):
+        stub._report_shield_action(action, _TASK, None, shield_fn(_CONTAINER, _TASK_DIR))
+
+    notice = stub.notify.call_args.args[0]
+    assert "the shield stays down" in notice
+    assert notice.endswith(f"\n{message}")
 
 
 def test_reload_refuses_while_the_kill_switch_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
