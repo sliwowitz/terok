@@ -311,6 +311,7 @@ def test_dir_of_a_project_with_its_own_folders(
     """``--project`` prints the directory its tasks mount without creating it."""
     project = SimpleNamespace(
         credentials_scope="shared-login",
+        profile_scope=None,
         credential_set="default",
         project_mounts_dir=tmp_path / "mine" / "mounts",
     )

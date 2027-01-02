@@ -84,7 +84,7 @@ class LoginRoutingScreen(Screen[tuple[str, str | None] | None]):
                 selected = index
             table.add_row(
                 Text(row.project or "Host", overflow="ellipsis", no_wrap=True),
-                "Host" if row.scope == "shared" else "Private",
+                {"global": "Host", "project": "Private", "task": "Task"}[row.folders_scope],
                 "Private" if row.scope == "project" else "Host",
                 *(self._cell(row, entry) for entry in entries),
             )
@@ -161,7 +161,8 @@ class LoginRoutingScreen(Screen[tuple[str, str | None] | None]):
             return
         message = (
             f"{project}\nFrom: {labels[row.scope]}\nTo: {labels[scope]}\n\n"
-            "Exposed OAuth logins follow the folders. No files or logins will be "
+            "Explicit profiles.scope overrides folder sharing. Exposed OAuth logins follow "
+            "the folders. No files or logins will be "
             "copied or deleted. Private stores may be empty. Recreate existing "
             "containers to switch mounts; start new headless tasks."
         )

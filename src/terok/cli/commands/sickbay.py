@@ -980,7 +980,11 @@ def _credential_needs() -> dict[tuple[str | None, str], str]:
         entry = _default_auth_entry(project)
         # Exposed OAuth follows the folders, not the vault namespace.
         private = project.credentials_scope == "project" or (
-            project.credentials_scope == "shared-login" and entry in exposed
+            entry in exposed
+            and (
+                project.profile_scope in {"project", "task"}
+                or (project.profile_scope is None and project.credentials_scope == "shared-login")
+            )
         )
         scoped = project.name if private else None
         needs.setdefault((scoped, entry), f"{entry} (project {scoped})" if scoped else entry)

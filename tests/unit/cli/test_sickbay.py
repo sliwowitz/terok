@@ -1031,6 +1031,7 @@ class TestCheckAgentCredentials:
             "default_agent": None,
             "default_provider": None,
             "credentials_scope": "shared",
+            "profile_scope": None,
         }
         values.update(fields)
         return SimpleNamespace(**values)

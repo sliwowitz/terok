@@ -35,7 +35,7 @@ def opencode_import_target(project_name: str | None) -> tuple[Path, str | None]:
     directory = AgentRoster.shared().mount_host_dir("_opencode-config")
     dest = root / directory / "opencode.json"
     question = None
-    if project and project.credentials_scope == "shared":
+    if project and root == sandbox_live_mounts_dir():
         question = (
             f"{project.name} uses the host-wide OpenCode config at {dest}. "
             "Replace it for all projects sharing these folders?"

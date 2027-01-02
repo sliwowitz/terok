@@ -213,6 +213,8 @@ def _print_mounts_dir(*, agent: str | None, project_name: str | None) -> None:
     from terok.lib.api import resolve_credential_routing
 
     root, _ = resolve_credential_routing(project_name)
+    if root is None:
+        raise SystemExit("profiles.scope is task; each task has its own profiles directory.")
     if agent is None:
         print(root)
         return

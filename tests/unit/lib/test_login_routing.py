@@ -16,11 +16,14 @@ from terok.lib.domain.wizards.new_project import write_project_yaml
 from terok.lib.orchestration.environment import project_mounts_dir
 
 
-def project(scope: str) -> ProjectConfig:
+def project(scope: str, *, profiles: str | None = None) -> ProjectConfig:
     """Make a project using the real config and isolated state paths."""
     from terok.lib.core.projects import load_project
 
-    write_project_yaml("demo", f"project:\n  name: demo\ncredentials:\n  scope: {scope}\n")
+    config = f"project:\n  name: demo\ncredentials:\n  scope: {scope}\n"
+    if profiles:
+        config += f"profiles:\n  scope: {profiles}\n"
+    write_project_yaml("demo", config)
     return load_project("demo")
 
 
@@ -290,3 +293,62 @@ def test_clean_handles_absent_and_empty_directories(
         auth.clean_leaked_credentials(mounts=tmp_path / "absent")
     auth.clean_leaked_credentials(mounts=tmp_path)
     assert "No leaked credential files" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("scope", "profiles"), [("project", "global"), ("shared", "project"), ("shared", "task")]
+)
+def test_matrix_distinguishes_profile_and_broker_scopes(scope: str, profiles: str) -> None:
+    """An explicit profile choice changes only the file-backed column."""
+    project(scope, profiles=profiles)
+    with patch("terok.lib.core.config.is_claude_oauth_exposed", return_value=True):
+        _, row = auth.login_matrix()
+    assert row.folders_scope == profiles
+    assert row.shared("claude") == (profiles == "global")
+    assert row.shared("codex") == (scope == "shared")
+
+
+def test_task_profiles_never_fall_back_to_shared_files() -> None:
+    """A project without a common profile may authenticate, but only to its vault."""
+    from terok.lib.orchestration.agent_config import opencode_import_target
+    from tests.testcli import run_cli
+
+    project("project", profiles="task")
+    assert auth.resolve_credential_routing("demo") == (None, "demo")
+    with pytest.raises(ValueError, match="profiles.scope is task"):
+        opencode_import_target("demo")
+    with pytest.raises(SystemExit, match="profiles.scope is task"):
+        run_cli("agents", "dir", "--project", "demo")
+    with (
+        patch("terok.lib.core.config.is_claude_oauth_exposed", return_value=True),
+        patch("terok.lib.orchestration.environment.exposed_logins") as scan,
+        patch("builtins.input", side_effect=["1", "2"]),
+        patch.object(auth.Authenticator, "run") as run,
+    ):
+        assert not auth.exposed_login_entries("demo")
+        assert not auth.authenticated_entries("demo")
+        scan.assert_not_called()
+        with pytest.raises(SystemExit, match="inside the task"):
+            auth.authenticate("claude", "demo")
+        run.assert_not_called()
+        auth.authenticate("claude", "demo")
+    assert run.call_args.kwargs["credential_set"] == "demo"
+    assert run.call_args.kwargs["mounts_dir"] is None
+    assert not run.call_args.kwargs["login_enabled"]
+
+
+def test_private_vault_with_global_profiles_confirms_only_shared_login() -> None:
+    """Switching a private key does not require consent to overwrite a host login."""
+    project("project", profiles="global")
+    with (
+        patch("terok.lib.core.config.is_claude_oauth_exposed", return_value=True),
+        patch("builtins.input", side_effect=["1", "2"]),
+        patch("terok.lib.util.confirm._answered_yes", return_value=False) as consent,
+        patch.object(auth.Authenticator, "run") as run,
+    ):
+        with pytest.raises(SystemExit, match="host-wide folder"):
+            auth.authenticate("claude", "demo")
+        auth.authenticate("claude", "demo")
+    consent.assert_called_once()
+    assert run.call_args.kwargs["credential_set"] == "demo"
+    assert not run.call_args.kwargs["expose_token"]

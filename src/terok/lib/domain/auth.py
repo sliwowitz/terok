@@ -98,17 +98,15 @@ def available_auth_modes(provider: str) -> list[str]:
     return modes
 
 
-def resolve_credential_routing(project_name: str | None) -> tuple[Path, str]:
+def resolve_credential_routing(project_name: str | None) -> tuple[Path | None, str]:
     """Resolve ``(mounts_dir, credential_set)`` for an auth flow.
 
     The single source of truth for credential routing, shared by the CLI
     [`authenticate`][terok.lib.domain.auth.authenticate] flow and the
     TUI's native auth path so the two can't drift.
 
-    Host-wide auth (``project_name is None``) and ``shared``-scope projects
-    land in the host-wide mount tree + the ``"default"`` vault set.  A
-    ``shared-login`` project gets its private subtree + the same set, a
-    ``project``-scoped one its private subtree + a set keyed by its name.
+    Profile folders and vault sets are independent. Task-scoped profiles
+    have no project-wide destination; host logins only update the vault.
 
     Queries must not create directories or change their permissions.
     """
@@ -120,13 +118,15 @@ def resolve_credential_routing(project_name: str | None) -> tuple[Path, str]:
         return sandbox_live_mounts_dir(), "default"
 
     project = load_project(project_name)
+    if project.profile_scope == "task":
+        return None, project.credential_set
     return project_mounts_dir(project), project.credential_set
 
 
 def shared_auth_question(
     project_name: str | None,
     provider: str,
-    mounts_dir: Path,
+    mounts_dir: Path | None,
     credential_set: str,
     *,
     exposed: bool,
@@ -211,6 +211,12 @@ class LoginRow:
     vault: frozenset[str] | None
     exposed: frozenset[str]
     files: frozenset[str]
+    profile_scope: str | None = None
+
+    @property
+    def folders_scope(self) -> str:
+        """Report writable profile sharing independently of the vault."""
+        return self.profile_scope or ("global" if self.scope == "shared" else "project")
 
     def uses_file(self, entry: str) -> bool:
         """An exposed login takes precedence, but a vaulted key works without one."""
@@ -218,9 +224,7 @@ class LoginRow:
 
     def shared(self, entry: str) -> bool:
         """Whether changing this login also affects other projects."""
-        return self.scope == "shared" or (
-            self.scope == "shared-login" and not self.uses_file(entry)
-        )
+        return self.folders_scope == "global" if self.uses_file(entry) else self.scope != "project"
 
     def present(self, entry: str) -> bool | None:
         """File-backed logins remain knowable even when the vault is locked."""
@@ -252,7 +256,12 @@ def login_matrix() -> list[LoginRow]:
     projects, _broken = discover_projects()
     for project in sorted(projects, key=lambda p: p.name):
         scope = project.credentials_scope
-        folders = project_mounts_dir(project)
+        if project.profile_scope == "task":
+            folders = project.tasks_root / "<task>" / "profiles"
+            logins: frozenset[str] = frozenset()
+        else:
+            folders = project_mounts_dir(project)
+            logins = files if folders == shared else exposed_logins(folders)
         rows.append(
             LoginRow(
                 project.name,
@@ -260,7 +269,8 @@ def login_matrix() -> list[LoginRow]:
                 folders,
                 _vault_entries(project.credential_set, exposed) if scope == "project" else vault,
                 exposed,
-                files if scope == "shared" else exposed_logins(folders),
+                logins,
+                project.profile_scope,
             )
         )
     return rows
@@ -271,7 +281,7 @@ def exposed_login_entries(project_name: str | None) -> frozenset[str]:
     from ..orchestration.environment import exposed_logins
 
     mounts, _ = resolve_credential_routing(project_name)
-    return exposed_logins(mounts)
+    return exposed_logins(mounts) if mounts is not None else frozenset()
 
 
 def authenticated_entries(project_name: str | None = None) -> frozenset[str] | None:
@@ -283,7 +293,7 @@ def authenticated_entries(project_name: str | None = None) -> frozenset[str] | N
     stored = _vault_entries(credential_set, exposed_credential_providers())
     if stored is None:
         return None
-    return stored | exposed_logins(mounts)
+    return stored | exposed_logins(mounts) if mounts is not None else stored
 
 
 def _choose_exposed_method(provider: str) -> str:
@@ -335,8 +345,8 @@ def authenticate(
     [`credentials_scope`][terok.lib.core.project_model.ProjectConfig.credentials_scope]:
     ``"shared"`` (default) writes to the host-wide bucket every project
     sees, ``"project"`` carves out a private set under the project's name.
-    Both ``"project"`` and ``"shared-login"`` store the agent-config files
-    under the project's own mount tree.  When *project_name* is ``None``,
+    By default, both project and shared-login keep profiles in the
+    project mount tree. Explicit profile scope overrides that location.  When *project_name* is ``None``,
     both default to the host-wide bucket — no project context exists to
     override them.
 
@@ -368,22 +378,26 @@ def authenticate(
         )
 
     mounts_dir, credential_set = resolve_credential_routing(project_name)
-    # Normally Executor chooses the method: both write to the same vault.
-    # Only exposed logins split the destinations, and only the default
-    # vault can require confirmation.
+    # Select the destination before asking for consent. Either the vault
+    # or the exposed login directory can be shared independently.
     method = None
-    if project_name and expose and credential_set == "default" and not device_auth:
+    if project_name and expose and not device_auth:
         method = _choose_exposed_method(provider)
         expose = method != "api_key"
+    if expose and mounts_dir is None:
+        raise SystemExit(
+            "Task-private profiles have no shared login file. "
+            "Sign in inside the task or use a vaulted API key."
+        )
     question = shared_auth_question(
         project_name, provider, mounts_dir, credential_set, exposed=expose
     )
     if question:
         confirm_shared_write(question)
-    if project_name and mounts_dir != sandbox_live_mounts_dir():
+    if project_name and mounts_dir is not None and mounts_dir != sandbox_live_mounts_dir():
         with open_untrusted_directory(mounts_dir, create=True):
             pass
-    if project_name and method and expose:
+    if project_name and method and expose and mounts_dir is not None:
         _run_exposed_login(provider, project_name, mounts_dir, device=method == "device_auth")
         return
 

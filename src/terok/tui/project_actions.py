@@ -646,6 +646,13 @@ class ProjectActionsMixin(_MixinBase):
 
         expose = provider in exposed_credential_providers()
         mounts_dir, credential_set = resolve_credential_routing(project_name)
+        if expose and mounts_dir is None:
+            self.notify(
+                "Task-private profiles have no shared login file. "
+                "Sign in inside the task or use a vaulted API key.",
+                severity="error",
+            )
+            return
         question = shared_auth_question(
             project_name, provider, mounts_dir, credential_set, exposed=expose
         )
