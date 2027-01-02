@@ -70,7 +70,6 @@ def project_execution_summary(project: "ProjectConfig") -> tuple[tuple[str, str]
         + ("private copy in container" if project.is_sealed else "live read/write host directory")
     )
     rows = [
-        ("Kit", f"{project.image_kit} (experimental, next build)" if project.image_kit else "none"),
         ("Login", f"{login_scope} via broker; brokered credentials stay on host"),
         ("Agent data", data),
         ("Profile source", str(project_mounts_dir(project))),
@@ -85,13 +84,6 @@ def project_execution_summary(project: "ProjectConfig") -> tuple[tuple[str, str]
             (
                 "Exposed login opt-ins",
                 f"{', '.join(sorted(exposed))}: file logins follow agent-data scope, not vault scope",
-            )
-        )
-    if project.image_kit:
-        rows.append(
-            (
-                "Kit storage",
-                "chosen by the built image; sealed copies do not guarantee Kit persistence or sharing",
             )
         )
     if project.task_shared_dir:

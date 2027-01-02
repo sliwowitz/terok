@@ -223,9 +223,7 @@ class ProjectConfig(BaseModel):
     image (rocky, alma, suse, …).
     """
     image_user: str | dict[str, Any] | None = None
-    """Image account declaration from ``image.user``; unset uses the base default."""
-    image_kit: str | None = None
-    """Experimental Kit selection: ``codex`` or a resolved local definition path."""
+    """Image account declaration from ``image.user``; unset uses the Kit workload default."""
     agents: str = "all"
     """Comma-separated roster entries to install in L1 (or ``"all"``)."""
     snippet_inline: str | None = None

@@ -1,18 +1,19 @@
 # SPDX-FileCopyrightText: 2027 Jiri Vyskocil
 # SPDX-License-Identifier: Apache-2.0
 
-"""Project image selection is pure until building, and Kit execution stays opt-in."""
+"""Agent Kits are ordinary image selections; previews do not resolve remote content."""
 
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from terok_executor import ImageSet
 from terok_util import GuestIdentity
 
 from terok.lib.core import config
 from terok.lib.core.projects import load_project
 from terok.lib.domain.auth import _host_auth_builder
-from terok.lib.integrations.executor import KIT_LABEL, ExecutorConfigView
+from terok.lib.integrations.executor import KIT_LABEL, AgentRoster, ExecutorConfigView
 from terok.lib.integrations.sandbox import ImageInspection
 from terok.lib.orchestration import image
 from terok.lib.orchestration.task_runners import container, restart
@@ -21,35 +22,38 @@ from tests.test_utils import mock_git_config, project_env
 
 _PROJECT = "image-selection"
 _BASE = "fedora:44"
-_GLOBAL_KIT = "~/kits/global.yaml"
 _GUEST = GuestIdentity("operator", "/home/operator", 1001, 1011)
+_REPLACEMENT_KIT = """schemaVersion: '3'
+kind: set
+kits:
+- ref: docker.io/example/codex:custom
+"""
 
 
-def test_project_image_selection_loads_without_reading_kit() -> None:
-    """Reading a project is allowed while experimental is off and the file is absent."""
-    yaml = f"project:\n  id: {_PROJECT}\nimage:\n  user: operator\n  kit: kits/work.yaml\n"
-    with mock_git_config(), project_env(yaml, project_name=_PROJECT):
+def test_project_image_selection_loads_without_reading_kits() -> None:
+    """Reading a project does not resolve its agent definitions or remote artifacts."""
+    yaml = f"project:\n  id: {_PROJECT}\nimage:\n  user: operator\n  agents: codex,custom\n"
+    with (
+        mock_git_config(),
+        project_env(yaml, project_name=_PROJECT),
+        patch.object(AgentRoster, "kit_paths", side_effect=AssertionError("resolved Kits")),
+    ):
         project = load_project(_PROJECT)
         assert project.image_user == "operator"
-        assert project.image_kit == str(project.root / "kits" / "work.yaml")
-        assert not Path(project.image_kit).exists()
+        assert project.agents == "codex,custom"
 
 
 @pytest.mark.parametrize("clear", [False, True])
-def test_project_inherits_or_explicitly_clears_global_image_choices(clear: bool) -> None:
-    """A project null is an explicit native/base-default choice, not a missing value."""
-    yaml = f"project:\n  id: {_PROJECT}\n" + (
-        "image:\n  user: null\n  kit: null\n" if clear else ""
-    )
+def test_project_inherits_or_explicitly_clears_global_image_user(clear: bool) -> None:
+    """A project null explicitly chooses the default account instead of inheriting."""
+    yaml = f"project:\n  id: {_PROJECT}\n" + ("image:\n  user: null\n" if clear else "")
     with (
         mock_git_config(),
         project_env(yaml, project_name=_PROJECT),
         patch.object(ExecutorConfigView, "image_user", return_value="globaluser"),
-        patch.object(ExecutorConfigView, "image_kit", return_value=_GLOBAL_KIT),
     ):
         project = load_project(_PROJECT)
     assert project.image_user == (None if clear else "globaluser")
-    assert project.image_kit == (None if clear else _GLOBAL_KIT)
 
 
 def test_one_builder_supplies_all_previews_and_l2_identity() -> None:
@@ -59,7 +63,6 @@ def test_one_builder_supplies_all_previews_and_l2_identity() -> None:
         mock_git_config(),
         project_env(yaml, project_name=_PROJECT),
         patch.object(image, "ImageBuilder") as builder_type,
-        patch.object(image, "is_experimental", return_value=False),
     ):
         builder = builder_type.return_value
         builder.guest = _GUEST
@@ -70,11 +73,7 @@ def test_one_builder_supplies_all_previews_and_l2_identity() -> None:
         rendered = preview.rendered
         assert preview.builder is builder
         builder_type.assert_called_once_with(
-            project.base_image,
-            family=project.family,
-            user="operator",
-            kit=None,
-            experimental=False,
+            project.base_image, family=project.family, user="operator"
         )
         builder.render_cli.assert_called_once_with(agents="codex")
     l2 = rendered["L2.Dockerfile"]
@@ -87,22 +86,27 @@ def test_one_builder_supplies_all_previews_and_l2_identity() -> None:
     assert f'ai.terok.guest.home="{_GUEST.home}"' in l2
 
 
-def test_build_requires_opt_in_before_calling_executor() -> None:
-    """A configured Kit cannot trigger network/build work just because the image is cached."""
+def test_agent_kit_build_requires_no_experimental_opt_in() -> None:
+    """The normal agent selection reaches the executor and the project layer build."""
     with (
         mock_git_config(),
-        project_env(f"project:\n  id: {_PROJECT}\nimage:\n  kit: codex\n", project_name=_PROJECT),
+        project_env(
+            f"project:\n  id: {_PROJECT}\nimage:\n  agents: codex\n", project_name=_PROJECT
+        ),
         patch.object(config, "is_experimental", return_value=False),
-        patch.object(image, "ImageBuilder") as builder,
+        patch.object(
+            image.ImageBuilder, "build_base", return_value=ImageSet(l0="L0", l1="L1")
+        ) as build,
+        patch.object(image, "build_project_image") as project_build,
     ):
-        with pytest.raises(SystemExit, match="Kit image builds requires the experimental"):
-            image.ProjectImage.load(_PROJECT).build()
-        builder.assert_not_called()
+        image.ProjectImage.load(_PROJECT).build()
+    build.assert_called_once_with(agents=("codex",), rebuild=False, full_rebuild=False)
+    assert project_build.call_args.kwargs["build_args"] == {"BASE_IMAGE": "L1"}
 
 
-@pytest.mark.parametrize("configured, labels", [("codex", {}), (None, {KIT_LABEL: "{}"})])
-def test_launch_gates_configuration_and_already_built_kit(configured, labels) -> None:
-    """Removing the config choice does not turn an existing Kit image into a native image."""
+@pytest.mark.parametrize("labels", [{}, {KIT_LABEL: "{}"}])
+def test_launch_uses_image_roster_without_kit_opt_in(labels: dict[str, str]) -> None:
+    """Every image still passes input validation and supplies its immutable roster."""
     with (
         mock_git_config(),
         project_env(f"project:\n  id: {_PROJECT}\n", project_name=_PROJECT),
@@ -111,17 +115,18 @@ def test_launch_gates_configuration_and_already_built_kit(configured, labels) ->
             container,
             "require_image_input_protocol",
             return_value=ImageInspection("selected", labels),
-        ),
+        ) as protocol,
         patch.object(container.AgentRoster, "load") as roster,
     ):
-        project = load_project(_PROJECT).model_copy(update={"image_kit": configured})
-        with pytest.raises(SystemExit, match="Kit task execution requires the experimental"):
-            container._preflight_launch_image(project, Mock())
-        roster.assert_not_called()
+        runtime = Mock()
+        selected = container._preflight_launch_image(load_project(_PROJECT), runtime)
+        protocol.assert_called_once_with(runtime.image.return_value)
+        roster.return_value.for_image.assert_called_once_with(labels)
+        assert selected == ("selected", roster.return_value.for_image.return_value)
 
 
-def test_resume_holds_saved_kit_to_current_opt_in(tmp_path: Path) -> None:
-    """Refuse a retained Kit before refreshing or restarting any task resources."""
+def test_resume_refreshes_saved_kit_without_experimental_opt_in(tmp_path: Path) -> None:
+    """A retained Kit keeps protocol and shield checks, not a separate Kit gate."""
     with (
         mock_git_config(),
         project_env(f"project:\n  id: {_PROJECT}\n", project_name=_PROJECT),
@@ -130,60 +135,65 @@ def test_resume_holds_saved_kit_to_current_opt_in(tmp_path: Path) -> None:
             restart,
             "require_task_input_protocol",
             return_value=ImageInspection("saved", {KIT_LABEL: "{}"}),
-        ),
+        ) as protocol,
         patch.object(restart, "_validate_shield_bundle_version") as shield,
+        patch.object(restart, "_refresh_shield_tiers") as tiers,
+        patch.object(restart, "_refresh_clearance_mode") as clearance,
     ):
-        with pytest.raises(SystemExit, match="Kit task execution"):
-            restart._refresh_before_resume(
-                load_project(_PROJECT), "container", tmp_path, runtime=Mock()
-            )
-        shield.assert_not_called()
+        project, runtime = load_project(_PROJECT), Mock()
+        restart._refresh_before_resume(project, "container", tmp_path, runtime=runtime)
+    protocol.assert_called_once_with(runtime.container.return_value)
+    shield.assert_called_once_with("container")
+    tiers.assert_called_once_with(project, "container", tmp_path)
+    clearance.assert_called_once_with(project, "container")
 
 
-def test_host_auth_uses_global_user_kit_and_opt_in() -> None:
-    """The temporary login image follows the same global image choices as host builds."""
+def test_host_auth_uses_global_image_user() -> None:
+    """The temporary login image follows the same global image account as host builds."""
     with (
         patch.object(ExecutorConfigView, "image_base_image", return_value=_BASE),
         patch.object(ExecutorConfigView, "image_user", return_value="operator"),
-        patch.object(ExecutorConfigView, "image_kit", return_value=_GLOBAL_KIT),
-        patch.object(config, "is_experimental", return_value=True),
         patch("terok.lib.integrations.executor.ImageBuilder") as builder,
     ):
         assert _host_auth_builder() is builder.return_value
-        builder.assert_called_once_with(_BASE, user="operator", kit=_GLOBAL_KIT, experimental=True)
+        builder.assert_called_once_with(_BASE, user="operator")
 
 
-def test_kit_preview_does_not_fetch_registry_metadata() -> None:
-    """The preview/hash path describes a Kit choice without resolving remote artifacts."""
+def test_user_kit_preview_does_not_fetch_registry_metadata(tmp_path: Path) -> None:
+    """A global replacement keeps native integration and hashes content without fetching it."""
+    from terok_executor.roster import loader
+
+    replacement = tmp_path / "codex.yaml"
+    replacement.write_text(_REPLACEMENT_KIT)
     with (
         mock_git_config(),
         project_env(
-            f"project:\n  id: {_PROJECT}\nimage:\n  kit: codex\n  agents: codex\n",
-            project_name=_PROJECT,
+            f"project:\n  id: {_PROJECT}\nimage:\n  agents: codex\n", project_name=_PROJECT
         ),
+        patch.object(loader, "_user_agents_dir", return_value=tmp_path),
+        patch.object(AgentRoster, "shared", side_effect=AgentRoster.load),
         patch(
             "terok_executor.kits._registry._open_url",
             side_effect=AssertionError("preview fetched registry"),
         ) as network,
     ):
         preview = image.ProjectImage.load(_PROJECT)
-        assert preview.rendered["L1.cli.Dockerfile"]
+        assert AgentRoster.shared().kit_paths(("codex",)) == (replacement,)
+        assert "terok-native-provider" in preview.rendered["L1.cli.Dockerfile"]
         assert preview.context_hash
         assert preview.builder.guest.name == "agent"
         network.assert_not_called()
 
 
 @pytest.mark.parametrize("entrypoint", ["image", "setup"])
-def test_cli_build_factories_forward_global_image_choices(entrypoint: str) -> None:
-    """Explicit global image builds must not silently drop the new config fields."""
+def test_cli_build_factories_forward_global_image_user(entrypoint: str) -> None:
+    """Explicit global image builds must not silently drop the account selection."""
     from terok.cli.commands.image import _cmd_build
     from terok.cli.commands.setup import _run_image_build
 
     with (
         patch.object(ExecutorConfigView, "image_base_image", return_value=_BASE),
-        patch.object(ExecutorConfigView, "image_user", return_value=None),
-        patch.object(ExecutorConfigView, "image_kit", return_value="codex"),
-        patch.object(config, "is_experimental", return_value=True),
+        patch.object(ExecutorConfigView, "image_user", return_value="operator"),
         patch("terok.lib.api.agents.ImageBuilder") as builder,
     ):
         if entrypoint == "image":
@@ -198,9 +208,7 @@ def test_cli_build_factories_forward_global_image_choices(entrypoint: str) -> No
             )
         else:
             assert _run_image_build(base=_BASE, family=None)
-        builder.assert_called_once_with(
-            _BASE, family=None, user=None, kit="codex", experimental=True
-        )
+        builder.assert_called_once_with(_BASE, family=None, user="operator")
 
 
 def test_invalid_image_config_is_a_build_error() -> None:
@@ -215,22 +223,12 @@ def test_invalid_image_config_is_a_build_error() -> None:
             image.ProjectImage.load(_PROJECT).build()
 
 
-@pytest.mark.parametrize(
-    "kit,labels,login,refused",
-    [
-        ("codex", {}, True, True),
-        (None, {KIT_LABEL: "{}"}, True, True),
-        (None, {}, True, False),
-        ("codex", {KIT_LABEL: "{}"}, False, False),
-    ],
-)
-def test_cached_host_login_gates_kits_but_not_native_or_api_key(
-    kit, labels, login, refused
-) -> None:
-    """Image reuse is not an opt-in bypass; API-key storage never starts a container."""
+@pytest.mark.parametrize("login", [True, False])
+def test_cached_host_login_uses_selected_image_without_kit_opt_in(login: bool) -> None:
+    """Container login and API-key storage do not add a gate to ordinary agent images."""
     from terok.lib.domain import auth
 
-    builder = Mock(kit=kit)
+    builder = Mock()
     builder.l1_tag.return_value = "selected"
     with (
         patch.object(auth, "_host_auth_builder", return_value=builder),
@@ -239,39 +237,34 @@ def test_cached_host_login_gates_kits_but_not_native_or_api_key(
             auth, "load_auth_providers", return_value={"codex": Mock(supports_login=login)}
         ),
         patch("terok.lib.integrations.executor.ImageBuilder.image_agents", return_value={"codex"}),
-        patch.object(auth, "PodmanRuntime") as runtime,
         patch.object(config, "is_experimental", return_value=False),
     ):
-        runtime.return_value.image.return_value.labels.return_value = labels
-        if refused:
-            with pytest.raises(SystemExit, match="Kit login images"):
-                auth.find_host_auth_image("codex")
-        else:
-            assert auth.find_host_auth_image("codex") == "selected"
+        assert auth.find_host_auth_image("codex") == "selected"
 
 
-def test_cached_project_login_gates_label_after_config_cleared() -> None:
-    """The same resolver protects CLI and TUI project-login images."""
+def test_cached_project_login_validates_agent_without_kit_opt_in() -> None:
+    """The CLI/TUI project-login resolver still requires the selected agent in the image."""
     from terok.lib.domain import auth
 
     with (
         mock_git_config(),
         project_env(f"project:\n  id: {_PROJECT}\n", project_name=_PROJECT),
-        patch("terok.lib.core.images.require_agent_installed"),
-        patch.object(auth, "PodmanRuntime") as runtime,
+        patch("terok.lib.core.images.require_agent_installed") as installed,
         patch.object(config, "is_experimental", return_value=False),
     ):
-        runtime.return_value.image.return_value.labels.return_value = {KIT_LABEL: "{}"}
-        with pytest.raises(SystemExit, match="Kit login images"):
-            auth.project_auth_image(_PROJECT, "codex")
+        assert auth.project_auth_image(_PROJECT, "codex") == f"{_PROJECT}:l2-cli"
+    assert installed.call_args.args[0].name == _PROJECT
+    assert installed.call_args.args[1] == "codex"
+    assert installed.call_args.kwargs == {"noun": "Provider"}
 
 
-def test_runner_receives_command_line_experimental_opt_in() -> None:
-    """Executor preflight must not lose terok's in-memory --experimental override."""
+def test_runner_uses_project_sandbox_without_kit_opt_in() -> None:
+    """Ordinary agent runners retain the project-bound sandbox without an extra gate."""
     with (
         patch.object(container, "_sandbox") as sandbox,
         patch.object(container, "AgentRunner") as runner,
-        patch.object(container, "is_experimental", return_value=True),
     ):
-        assert _agent_runner(Mock()) is runner.return_value
-    runner.assert_called_once_with(sandbox=sandbox.return_value, experimental=True)
+        project = Mock()
+        assert _agent_runner(project) is runner.return_value
+    sandbox.assert_called_once_with(project)
+    runner.assert_called_once_with(sandbox=sandbox.return_value)

@@ -348,7 +348,6 @@ def _run_image_build(*, base: str, family: str | None) -> bool:
     resource) is also absorbed for the same reason.
     """
     from terok.lib.api.agents import BuildError, ExecutorConfigView, ImageBuilder
-    from terok.lib.core.config import is_experimental
 
     with stage_line("Base images (L0/L1)") as s:
         try:
@@ -356,9 +355,7 @@ def _run_image_build(*, base: str, family: str | None) -> bool:
                 base,
                 family=family,
                 user=ExecutorConfigView.image_user(),
-                kit=ExecutorConfigView.image_kit(),
-                experimental=is_experimental(),
-            ).build_base()
+            ).build_base(agents=ImageBuilder.configured_agents(), tag_as_default=True)
         except (BuildError, ValueError) as exc:
             s.fail(str(exc))
             return False

@@ -50,7 +50,7 @@ def make_project(**overrides: object) -> mock.Mock:
     project.agent_config = {}
     project.credentials_scope = "shared"
     project.is_sealed = False
-    project.image_kit = None
+    project.profile_scope = None
     project.workspace = None
     project.volumes = ()
     project.task_shared_dir = None

@@ -50,7 +50,6 @@ from .container import (
     _print_login_instructions,
     _protocol_remedy,
     _repeat_startup_warnings,
-    _require_kit_experimental,
     _require_wayland_experimental,
     _sandbox,
 )
@@ -362,8 +361,7 @@ def _refresh_before_resume(
     untouched; the clearance refresh only warns.
     """
     try:
-        image = require_task_input_protocol(runtime.container(cname))
-        _require_kit_experimental(project, image.labels)
+        require_task_input_protocol(runtime.container(cname))
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
     _validate_shield_bundle_version(cname)

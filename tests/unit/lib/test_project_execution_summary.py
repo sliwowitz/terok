@@ -51,7 +51,6 @@ def test_scope_and_isolation_are_reported_independently(
     assert rows["Profile source"] == str(expected_source)
     assert not expected_source.exists()
     assert "stop/start, not recreation" in rows["Retention"]
-    assert rows["Kit"] == "none"
 
 
 def test_kit_exposed_logins_and_operator_binds_are_explicit_exceptions() -> None:
@@ -62,7 +61,7 @@ def test_kit_exposed_logins_and_operator_binds_are_explicit_exceptions() -> None
 credentials:
   scope: shared-login
 image:
-  kit: codex
+  agents: codex
 run:
   workspace: ./checkout
   volumes: [./reference:/reference:ro, ./cache:/cache:rw]
@@ -78,7 +77,6 @@ shared_dir: true
         project = load_project(_PROJECT)
         rows = project_state.project_execution_summary(project)
     values = dict(rows)
-    assert values["Kit"] == "codex (experimental, next build)"
     assert "host-wide vault" in values["Login"]
     assert (
         values["Exposed login opt-ins"]
@@ -87,7 +85,6 @@ shared_dir: true
     assert f"./checkout -> {_WORKSPACE_TARGET}" in values["Workspace"]
     assert "live read/write operator bind" in values["Workspace"]
     assert "not deleted" in values["Workspace"]
-    assert "do not guarantee Kit persistence" in values["Kit storage"]
     assert "Project share" not in values
     binds = [value for label, value in rows if label == "Operator bind"]
     assert len(binds) == 2

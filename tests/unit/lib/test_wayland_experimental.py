@@ -81,7 +81,7 @@ def retained_task(tmp_path: Path, mock_runtime: MagicMock) -> Iterator[SimpleNam
         wayland=WaylandMode.NONE,
         tasks_root=tmp_path,
         credentials_scope="shared",
-        image_kit=None,
+        profile_scope=None,
     )
     meta = {"mode": "cli", "web_bind": "127.0.0.1"}
     sidecar = SimpleNamespace(wayland=SimpleNamespace(mode=WaylandMode.NONE))

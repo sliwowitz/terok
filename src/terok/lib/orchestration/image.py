@@ -35,7 +35,7 @@ from terok.lib.integrations.executor import (
     build_project_image,
 )
 
-from ..core.config import build_dir, is_experimental, require_experimental
+from ..core.config import build_dir
 from ..core.images import project_cli_image, project_dev_image
 from ..core.project_model import ProjectConfig
 from ..core.projects import load_project
@@ -79,8 +79,6 @@ class ProjectImage:
             self.project.base_image,
             family=self.project.family,
             user=self.project.image_user,
-            kit=self.project.image_kit,
-            experimental=is_experimental(),
         )
 
     @cached_property
@@ -212,8 +210,6 @@ class ProjectImage:
                 uses ``project.agents`` (which inherits from the global
                 ``image.agents`` config).
         """
-        if self.project.image_kit:
-            require_experimental("Kit image builds")
         rebuilt_base = refresh_agents or full_rebuild
         agents_arg = AgentRoster.parse_selection(
             agents if agents is not None else self.project.agents

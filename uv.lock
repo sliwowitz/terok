@@ -2959,8 +2959,8 @@ wheels = [
 
 [[package]]
 name = "terok-executor"
-version = "0.6.2.dev591+g999f10616"
-source = { git = "https://github.com/sliwowitz/terok-executor?rev=feat%2Fkit-execution#999f10616c0d438c62916516158a6839053f3014" }
+version = "0.6.2.dev608+g9f4bf6a1e"
+source = { git = "https://github.com/sliwowitz/terok-executor?rev=feat%2Fkit-execution#9f4bf6a1e82e6fc0da66607244e703179453fc91" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "jinja2" },

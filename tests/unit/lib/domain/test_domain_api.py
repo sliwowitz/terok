@@ -317,7 +317,6 @@ class TestAuthenticate:
 
         fake_project = MagicMock()
         fake_project.name = "p1"
-        fake_project.image_kit = None
         with (
             patch("terok.lib.core.projects.load_project", return_value=fake_project),
             patch("terok.lib.core.images.require_agent_installed") as mock_require,
@@ -755,9 +754,12 @@ class TestResolveHostAuthImage:
     def test_uses_configured_base_image(self) -> None:
         """Honors ``image.base_image`` from config — not hardcoded ubuntu."""
         from terok.lib.domain import auth
+        from terok.lib.integrations.executor import ImageBuilder
+
+        expected = ImageBuilder("fedora:43").l1_tag()
 
         def exists(tag: str) -> bool:
-            return tag == "terok-l1-cli:fedora-43"
+            return tag == expected
 
         with (
             patch("terok.lib.domain.auth.image_exists", side_effect=exists),
@@ -775,7 +777,7 @@ class TestResolveHostAuthImage:
             ),
         ):
             image = auth._resolve_host_auth_image("claude")
-        assert image == "terok-l1-cli:fedora-43"
+        assert image == expected
 
 
 # ---------------------------------------------------------------------------

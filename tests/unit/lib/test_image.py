@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -213,17 +214,16 @@ def test_l2_missing_snippet_file_exits() -> None:
             generate_dockerfiles("proj_bad_snippet")
 
 
-def test_l1_cli_installs_vibe_with_user_owned_uv() -> None:
-    """Project generation preserves the roster's user-writable Vibe installation."""
+def test_l1_cli_preview_preserves_vibe_integration() -> None:
+    """Offline previews keep native instrumentation while Kits supply agent software."""
     project_name = "proj_vibe_install"
     with image_project(project_name):
         generate_dockerfiles(project_name)
         content = (build_dir() / project_name / "L1.cli.Dockerfile").read_text(encoding="utf-8")
-        before_install, _, after_install = content.partition("uv python install cpython-3.14")
-        assert before_install.split("USER ")[-1].startswith("ubuntu\n")
-        assert "uv tool install --python cpython-3.14+gil mistral-vibe" in after_install
+        assert content.startswith("# Kit preview ")
+        assert "terok-vibe-acp" in content
+        assert "uv tool install" not in content
         assert "pipx" not in content.lower()
-        assert "PIPX_" not in content
 
 
 def test_build_images_builds_l2() -> None:
@@ -626,32 +626,48 @@ class TestBuildManifest:
         assert manifest["l2_cli"]["content_hash"] != "old-l2"
 
     @pytest.mark.parametrize("selection", ["guest", "kit"])
-    def test_non_refresh_build_does_not_transfer_hashes_to_new_tags(self, selection: str) -> None:
-        """Kit changes invalidate L1; guest changes invalidate both layers independently."""
+    def test_non_refresh_build_does_not_transfer_hashes_to_new_tags(
+        self, selection: str, tmp_path: Path
+    ) -> None:
+        """User Kit changes invalidate L1; guest changes invalidate both layers independently."""
+        from terok_executor.roster import AgentRoster, loader
+
         from terok.lib.core.projects import load_project
         from terok.lib.orchestration.image import ProjectImage
 
         with (
             image_project("proj_selection"),
-            patch("terok.lib.core.config.is_experimental", return_value=True),
+            patch.object(loader, "_user_agents_dir", return_value=tmp_path),
+            patch.object(AgentRoster, "shared", side_effect=AgentRoster.load),
             patch("terok.lib.orchestration.image.build_project_image"),
         ):
-            config = load_project("proj_selection").model_copy(update={"image_user": "agent"})
+            config = load_project("proj_selection").model_copy(
+                update={"image_user": "agent", "agents": "codex"}
+            )
+            selected = ("codex",)
             old = ProjectImage(config)
             old.generate_dockerfiles()
+            old_l1 = old.builder.l1_tag(selected)
             old._write_manifest(
                 {
                     "schema": 1,
                     "base_image": config.base_image,
                     "l0": {"tag": old.builder.l0_tag, "content_hash": "old-l0"},
-                    "l1": {"tag": old.builder.l1_tag(), "content_hash": "old-l1"},
+                    "l1": {"tag": old_l1, "content_hash": "old-l1"},
                     "l2_cli": {"tag": "proj_selection:l2-cli", "content_hash": "old-l2"},
                     "combined_hash": "old-combined",
                 }
             )
-            changed = {"image_user": "worker"} if selection == "guest" else {"image_kit": "codex"}
-            current = ProjectImage(config.model_copy(update=changed))
-            images = ImageSet(l0=current.builder.l0_tag, l1=current.builder.l1_tag())
+            if selection == "guest":
+                config = config.model_copy(update={"image_user": "worker"})
+            else:
+                (tmp_path / "codex.yaml").write_text(
+                    "schemaVersion: '3'\nkind: set\nkits:\n"
+                    "- ref: docker.io/example/codex:replacement\n"
+                )
+            current = ProjectImage(config)
+            images = ImageSet(l0=current.builder.l0_tag, l1=current.builder.l1_tag(selected))
+            assert images.l1 != old_l1
             with patch(
                 "terok.lib.orchestration.image.ImageBuilder.build_base", return_value=images
             ):

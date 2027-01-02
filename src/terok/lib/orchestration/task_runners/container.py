@@ -23,9 +23,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from terok_util import SetupRequiredError, open_untrusted_directory
 
-from terok.lib.core.config import is_experimental, require_experimental
+from terok.lib.core.config import require_experimental
 from terok.lib.integrations.executor import (
-    KIT_LABEL,
     AgentRoster,
     AgentRunner,
     BuildError,
@@ -224,18 +223,11 @@ def _preflight_launch_image(project: ProjectConfig, runtime: ContainerRuntime) -
     _require_wayland_experimental(project.wayland)
     try:
         image = require_image_input_protocol(runtime.image(project_cli_image(project.name)))
-        _require_kit_experimental(project, image.labels)
         return _LaunchImage(image.id, AgentRoster.load().for_image(image.labels))
     except InputProtocolMismatch as exc:
         raise SystemExit(_protocol_remedy(project.name, exc)) from exc
     except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
-
-
-def _require_kit_experimental(project: ProjectConfig, labels: dict[str, str] | None = None) -> None:
-    """Hold configured and already-built Kit images to the current opt-in."""
-    if project.image_kit or (labels is not None and KIT_LABEL in labels):
-        require_experimental("Kit task execution")
 
 
 def _protocol_remedy(project_name: str, error: InputProtocolMismatch) -> str:
@@ -453,7 +445,6 @@ def _run_container(
         once the caller's own output has scrolled them away.
     """
     _require_wayland_experimental(project.wayland)
-    _require_kit_experimental(project)
     warnings: list[str] = []
     hooks = replace(hooks or LifecycleHooks(), warning=warnings.append)
     # OCI annotation under the ``dossier.*`` namespace flows through to
@@ -539,7 +530,7 @@ def _sandbox(project: ProjectConfig) -> Sandbox:
 
 def _agent_runner(project: ProjectConfig) -> AgentRunner:
     """Return an `AgentRunner` whose `Sandbox` is bound to *project*'s runtime."""
-    return AgentRunner(sandbox=_sandbox(project), experimental=is_experimental())
+    return AgentRunner(sandbox=_sandbox(project))
 
 
 def _project_runtime_flags(project: ProjectConfig, *, cname: str) -> list[str]:
