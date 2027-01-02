@@ -1082,10 +1082,10 @@ for remaining shutdown operations before recovery.
 Shared vendor agent directories remain supported. Terok's own instructions,
 wrappers, initial prompt, current headless prompt, review status and Toad token
 live in a separate `agent-inputs` directory, mounted read-only at
-`/home/dev/.terok/input`. Per-task credential overlays are snapshotted there too:
+`$HOME/.terok/input`. Per-task credential overlays are snapshotted there too:
 their mount sources never point into task-writable vendor files. Initial prompts
 are immutable. A separate empty
-`/home/dev/.terok/events/initial-prompt.consumed` marker acknowledges consumption;
+`$HOME/.terok/events/initial-prompt.consumed` marker acknowledges consumption;
 wrappers and the login banner check that marker rather than renaming the prompt.
 The writable marker is delivery state, not proof an agent obeyed the instruction.
 
@@ -1381,8 +1381,8 @@ Every task container receives instructions explaining the workspace layout, avai
 Without any settings, a task receives the bundled default, then the global file, then the project file.
 
 - **Claude**: injected via `--append-system-prompt` (system-level context)
-- **Codex**: loaded from `/home/dev/.terok/input/instructions.md` via `-c model_instructions_file=...`
-  in the wrapper
+- **Codex**: loaded from `$HOME/.terok/input/instructions.md` via `-c model_instructions_file=...`
+  in the wrapper or via `CODEX_CONFIG` for the Kit ACP adapter
 - **Vibe**: the task's instructions file is mounted read-only at `~/.vibe/AGENTS.md`,
   which Vibe loads as system context in CLI, headless, and ACP sessions. Sealed
   tasks receive a private copy at the same path. Profiles
@@ -1994,7 +1994,7 @@ directory. Its contents disappear when the container stops. Recreate older
 containers to acquire this mount and environment; an image rebuild is not
 needed for the runtime directory.
 
-L0 also creates `/home/dev/.config` as a dev-owned directory before agent
+L0 also creates `$HOME/.config` as a guest-owned directory before agent
 configuration submounts are attached. To replace older images with a root-owned
 parent, update terok and run `terok project build myproj --refresh-agents`, then
 start a new task or explicitly recreate the existing container. This rebuilds

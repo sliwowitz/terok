@@ -13,10 +13,10 @@ Your image is only the bottom of the stack — terok layers its own
 images on top (see [Container Layers](container-layers.md)):
 
 - **L0** (`FROM <your image>`) installs common dev tooling (git, ssh,
-  sudo, ripgrep, vim, tmux, socat, locales/tzdata), creates the
-  `dev` user (UID 1000) with passwordless sudo, and stages terok's
+  sudo, ripgrep, vim, tmux, socat, locales/tzdata), prepares the
+  selected guest account with passwordless sudo, and stages terok's
   in-container scripts (`init-ssh-and-repo.sh` and friends).
-- **L1** (`FROM` L0) installs the selected AI agents.
+- **L1** (`FROM` L0) installs selected agents and optional Kit mixins.
 - **L2** (`FROM` L1) applies project specifics, including your custom
   Dockerfile snippet.
 
@@ -24,7 +24,8 @@ Because the terok layers are always built on top, **you never need to
 copy terok's init scripts or replicate its setup in a custom image** —
 every base gets them automatically.  Equally, there is no supported way
 to replace the L0/L1 definitions themselves; the customization points
-are the base underneath and the snippet on top.
+are the base underneath, [guest and Kit choices](usage.md#image-account-and-experimental-kits)
+and the snippet on top.
 
 ## Package-family autodetection
 
@@ -63,14 +64,26 @@ be forced the other way (rarely useful, but defined).
 - A working `apt-get` (deb) or `dnf` (rpm) — L0's tooling install runs
   one of the two, per the resolved family.  Other package managers
   (apk, zypper, pacman) are not supported.
-- Root during build (the standard Dockerfile default) so L0 can install
-  packages and create the `dev` user.  A base whose `USER` is non-root
-  will fail the L0 build.
+- Root during build so L0 can install packages and prepare the guest.
+  L0 explicitly switches to root even if the image sets another `USER`.
 - glibc — the locale setup expects it (musl-based images like Alpine
   are out, which the package-manager rule already implies).
 
-UID 1000 being taken is fine: L0 detects an existing UID-1000 user and
-repurposes it into `dev`.
+L0 keeps known base accounts (for example `ubuntu` on `ubuntu:24.04` and
+`podman` on `quay.io/podman/stable`). Otherwise it defaults to `dev` at
+UID/GID 1000. For a custom image with an existing user, name it explicitly:
+
+```yaml
+image:
+  base_image: registry.example.org/team/build:1
+  family: rpm
+  user: {name: worker, home: /srv/worker, uid: 2301, gid: 3402}
+```
+
+The login, home, UID and primary GID must agree with the image. An unknown
+occupant of the requested UID is not renamed. A Kit or explicit user choice
+can replace a known base login while preserving its IDs. Custom images with
+incompatible accounts, tooling or entrypoints may still fail.
 
 ## Patterns
 
@@ -86,8 +99,8 @@ image:
   user_snippet_file: user.dockerinclude
 ```
 
-The snippet renders into L2, i.e. *after* the dev user and agents
-exist.  Snippet commands run as root; use `su dev -c '…'` for steps
+The snippet renders into L2, i.e. *after* the guest and agents
+exist.  Snippet commands run as root; use `su "$(cat /etc/terok-guest)" -c '…'` for steps
 that must run as the container user.  Multi-`RUN` fragments, `ENV`
 lines, and `ARG`s are all fine — the snippet is spliced into the L2
 Dockerfile verbatim.
@@ -108,7 +121,7 @@ to the host's driver version (`nvidia-smi` shows it):
 
 ```dockerfile
 ENV NV_DRIVER=595.71.05
-RUN su dev -c 'cd /tmp \
+RUN su "$(cat /etc/terok-guest)" -c 'cd /tmp \
         && curl -fLO https://us.download.nvidia.com/tesla/$NV_DRIVER/NVIDIA-Linux-x86_64-$NV_DRIVER.run \
         && sh NVIDIA-Linux-x86_64-$NV_DRIVER.run -x' \
     && cd /tmp/NVIDIA-Linux-x86_64-$NV_DRIVER \
@@ -127,7 +140,7 @@ RUN su dev -c 'cd /tmp \
 
 Notes: the profile.d guard prefers a host-injected userland when one
 appears (installing the toolkit later needs no rebuild); the extraction
-runs as `dev` deliberately — see
+runs as the guest deliberately — see
 [Building on old podman hosts](#building-on-old-podman-hosts-seccomp);
 and the baked version is **locked to the host driver** — a host driver
 upgrade requires bumping `NV_DRIVER` and rebuilding.  Installing the
@@ -154,7 +167,7 @@ seccomp_profile = "/home/<you>/.config/containers/seccomp.json"
 The profile is read at container *creation* — recreate containers (and
 rerun builds) after changing it; restarts keep the old profile.
 Workarounds when you cannot touch the host config: run the failing
-build step as a non-root user (`su dev -c '…'`), whose code paths often
+build step as the guest (`su "$(cat /etc/terok-guest)" -c '…'`), whose code paths often
 avoid the new syscalls.
 
 ### Private registries

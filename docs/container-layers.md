@@ -14,7 +14,7 @@ terok builds project containers in three logical layers. L0 (dev) and L1 (agent)
 - Based on `fedora:44` by default (override via `image.base_image`).
 - Installs common tooling (git, openssh-client, ripgrep, vim, etc.).
 - Creates `/workspace` and sets `WORKDIR` to `/workspace`.
-- Creates a `dev` user with passwordless sudo and runs containers as that user.
+- Verifies or creates the [guest account](usage.md#image-account-and-experimental-kits) with passwordless sudo and records its identity in image labels.
 - Stages `init-ssh-and-repo.sh` at `/usr/local/bin` and makes it the default `CMD`.
 - Default repository root: `REPO_ROOT=/workspace`.
 
@@ -34,11 +34,12 @@ Built `FROM` L0. L1 also installs the current workspace initialization
 script so rebuilding the agent layer upgrades a cached base safely.
 
 - Installs the agent CLIs and supporting tools selected from the roster (`terok agents list` shows what is available; defaults come from `image.agents`).
+- With `image.kit`, composes published mixins instead of rerunning native installers for the same tools. Guest identity and the local Kit definition distinguish cached image variants.
 - The unsuffixed tag (`terok-l1-cli:<base-tag>`) is a **default alias**: it points at whichever L1 was last built with the user's configured default agent selection, so host-wide flows (`terok auth <provider>`) can rely on it containing every configured agent. Explicit selections get only their suffixed tag.
 
 #### Vibe installation and upgrades
 
-Vibe is installed as `dev` through uv with GIL-enabled Python 3.14, separate
+Native Vibe is installed as the guest through uv with GIL-enabled Python 3.14, separate
 from system Python. In containers built with this roster, run
 `uv tool upgrade mistral-vibe` without sudo, then restart Vibe. The bulk
 `sudo update-all-the-things` helper targets the same installation.
@@ -65,7 +66,7 @@ window does not imply an equally large allowed completion.
 
 Vibe transcripts retain their native location (`~/.vibe/logs/session` by
 default) in the configured Vibe mount. Native tool/turn hooks capture only
-the current task's root-session ID in `/home/dev/.terok/vibe-session-id.txt`;
+the current task's root-session ID in `$HOME/.terok/vibe-session-id.txt`;
 automatic resume never selects the newest shared transcript. Without a
 captured ID the wrapper warns; `vibe --resume` remains available for manual
 selection. Old unverified pointers are ignored, not imported. Rebuild and
@@ -85,17 +86,19 @@ not persistent per-task agent-mount configuration.
 
 Built `FROM` the L1 image.
 
-- Adds project-specific defaults (`CODE_REPO`, `GIT_BRANCH`) and the user snippet.
+- Applies the project snippet and verifies the guest account. Git setup is selected at launch, not baked into L2.
 - Optional dev image (`<project>:l2-dev`) built `FROM` L0 when `--dev` is used.
 
 ## Build Flow
 
 `terok project generate <project>` renders Dockerfiles into the per-project build directory:
 `L0.Dockerfile`, `L1.cli.Dockerfile`, `L2.Dockerfile`.
+For a Kit, the generated L1 is only an offline preview; use `terok project build`
+to resolve the published content and stage the full recipe.
 
 | Command | Layers Built | When to Use |
 |---------|-------------|-------------|
-| `terok project build <project>` | L2 only | Project config changes |
+| `terok project build <project>` | Missing L0/L1 variants + L2 | Project config changes |
 | `terok project build <project> --refresh-agents` | L1 + L2 | Bust the agent-install cache |
 | `terok project build <project> --full-rebuild` | L0 + L1 + L2 (no cache) | Refresh base image + system packages |
 | `terok project build <project> --agents <list>\|all` | L1 (if missing) + L2 | One-shot override of which agents bake into L1 |
@@ -114,8 +117,8 @@ Built `FROM` the L1 image.
 - `terok task run <project>` (default `--mode cli`) creates a fresh task and
   runs a container from `<project>:l2-cli`.  `--mode toad` uses the same
   L2 image with the Toad browser TUI entry point.
-- Mounts a per-task workspace to `/workspace` and shared credential directories.
-- The init script clones or syncs the project repository into `/workspace`.
+- Prepares a managed workspace and agent profiles, or uses an explicit live host workspace at `/workspace`.
+- Managed project Git setup runs only with Gate enabled and no operator workspace.
 
 See [Shared Directories](shared-dirs.md) for mount details.
 

@@ -125,15 +125,16 @@ terok builds project containers in three layers:
 
 | Layer | Image tag | Built by | Purpose |
 |-------|-----------|----------|---------|
-| L0 | `terok-l0:<base-tag>` | terok-executor | Development base (distro, git, ssh, `dev` user) |
-| L1 | `terok-l1-cli:<base-tag>[-<agents>]` | terok-executor | Agent CLIs per roster selection |
+| L0 | `terok-l0:<base-tag>` | terok-executor | Development base, tooling and guest identity |
+| L1 | `terok-l1-cli:<base-tag>[-<agents>]` | terok-executor | Native agent integrations, installers and experimental Kit mixins |
 | L2 | `<project>:l2-cli` | terok | Project-specific config and user snippet |
 
 L0/L1 are project-agnostic and cache well; L2 is the thin per-project
 layer.  The unsuffixed L1 tag is a *default alias* pointing at the last
 build of the user's configured default agent selection; explicit
 selections get a sorted `-a-b-c` suffix so they coexist in the image
-store.  Dockerfile templates live in terok-executor
+store. Guest and Kit variants include an additional digest in their tags.
+Dockerfile templates live in terok-executor
 (`l0.dev.Dockerfile.template`, `l1.agent-cli.Dockerfile.template`) and
 terok (`l2.project.Dockerfile.template`); rebuild staleness is detected
 via per-layer content hashes recorded in `build_manifest.json`

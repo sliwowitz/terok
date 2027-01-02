@@ -115,8 +115,8 @@ recreation. This summary does not resolve a Kit or read credentials.
 
 ## Shared Agent Configuration Directories
 
-These directories are bind-mounted into every task container so that agents and
-tools find their config on startup.  They are created automatically
+Native profiles are mounted into shared tasks or copied into sealed tasks
+so that agents and tools find their config on startup. They are created automatically
 on first task launch.  `credentials.scope` in `project.yml` selects which
 directories the project's tasks mount and which logins they use:
 
@@ -161,9 +161,16 @@ accidental leaks in private folders, use
 > vault credential store (`~/.local/share/terok/vault/`) since containers have
 > read-write access to mounts and could potentially poison them.
 
+The native examples below use `/home/dev`; substitute the selected guest's
+home. For the [Codex Kit](usage.md#image-account-and-experimental-kits),
+`_codex-config` instead backs `CODEX_HOME=/var/lib/terok/codex`. Mounting
+over `~/.codex` would hide the installed CLI. Preferences and history use the
+usual profile scope, but daemon directories, package cache, brokered login
+snapshot and endpoint configuration are private to each task.
+
 | Host Dir | Container Mount | Purpose |
 |----------|----------------|---------|
-| `_codex-config` | `/home/dev/.codex` | Codex credentials |
+| `_codex-config` | `/home/dev/.codex` | Native Codex profile |
 | `_claude-config` | `/home/dev/.claude` | Claude Code credentials (`CLAUDE_CONFIG_DIR` is set) |
 | `_vibe-config` | `/home/dev/.vibe` | Mistral Vibe credentials |
 | `_blablador-config` | `/home/dev/.blablador` | Blablador credentials (OpenCode 2 provider config is task-local) |
