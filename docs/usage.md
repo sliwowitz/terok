@@ -472,6 +472,33 @@ require the opt-in; merely reading project configuration or previewing its
 Dockerfiles does not. This prototype runs under **terok's security model**, not
 an assertion of Docker Sandbox containment equivalence.
 
+Save the example as `~/.config/terok/projects/kit-codex/project.yml`. With
+the host set up and experimental mode enabled, try it in a **disposable
+checkout**:
+
+```bash
+terok project build kit-codex
+terok auth codex --project kit-codex   # skip if already authenticated
+terok task run kit-codex --workspace "$PWD" --no-attach
+terok acp list kit-codex
+```
+
+For subscription login, also set `agent.codex.allow_oauth: true` in global
+`config.yml`. Use `terok auth codex --project kit-codex --device-auth` on
+a headless host. No real-token exposure option is required. The Kit supplies
+the CLI and ACP binaries; terok supplies the broker, task policy, instructions,
+session tracking and shared Codex profile. The agent can write through the
+[explicit workspace bind](shared-dirs.md#operator-owned-workspace-and-additional-binds)
+even in sealed mode. Omit it for an independent workspace; with Gate off this
+starts empty. See [Kit ACP attach](#experimental-kit-acp-attach) for editor setup.
+
+Use only trusted additive Kit mixins. Their programs run in the guest, and
+install hooks may request guest root. Check build and launch warnings:
+terok can allow a host and port but cannot enforce HTTP paths or methods,
+separate install traffic from runtime traffic, or honor every Kit denial.
+Unsupported optional capabilities are skipped, not silently granted. Required
+capabilities outside the supported subset can prevent a build.
+
 Project Kit file paths resolve relative to the project directory. Global
 `image.user` and `image.kit` are defaults (and apply to host-wide logins); use
 absolute or `~/...` Kit paths globally. Explicit project `user: null` or
